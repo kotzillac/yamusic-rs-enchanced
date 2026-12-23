@@ -128,11 +128,12 @@ impl Engine {
         }
     }
 
-    /// Источник для звука: эквалайзер, декодирование наперёд и затухание для кроссфейда.
+    /// Источник для звука: нормализация громкости трека, эквалайзер, декодирование наперёд и кроссфейд.
     pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> impl rodio::Source<Item = f32> + Send + 'static {
         self.fade_out = Arc::default();
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
-        let eq = Eq::new(src, self.eq.clone());
+        let gain = self.q.current.as_ref().map_or(1.0, |t| t.normalization_gain);
+        let eq = Eq::new(src.amplify(gain), self.eq.clone());
         Fade::new(Ahead::new(eq, rate), fade_in, self.fade_out.clone())
     }
 

@@ -77,6 +77,8 @@ pub struct Track {
     pub artists: String,
     pub artist_list: Vec<Named>,
     pub duration_ms: u64,
+    /// Линейный множитель громкости по данным R128 трека, либо 1 при отсутствии данных.
+    pub(crate) normalization_gain: f32,
     pub cover: Option<String>,
     /// Фото без фона, выпущенное к самому релизу (`cutoutCover` трека); есть не у всех.
     #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -636,6 +638,7 @@ pub fn parse_track(v: &Value) -> Option<Track> {
         artists: join_names(&artist_list),
         artist_list,
         duration_ms: v.get("durationMs").and_then(|d| d.as_u64()).unwrap_or(0),
+        normalization_gain: r128_gain(v).unwrap_or(1.0),
         cover: v.get("coverUri").and_then(|c| c.as_str()).map(String::from),
         cutout: v.pointer("/cutoutCover/uri").and_then(|c| c.as_str()).map(String::from),
         explicit: v.get("contentWarning").and_then(|c| c.as_str()) == Some("explicit")
@@ -657,6 +660,18 @@ pub fn parse_track(v: &Value) -> Option<Track> {
         remember_position: v.get("rememberPosition").and_then(Value::as_bool).unwrap_or(false),
         stream_progress: v.pointer("/streamProgress/endPositionSec").and_then(Value::as_f64).map(|s| s as f32),
     })
+}
+
+/// Нормализация EBU R128 до -23 LUFS с ограничением истинного пика до -1 dBTP.
+fn r128_gain(v: &Value) -> Option<f32> {
+    let loudness = v.pointer("/r128/i")?.as_f64()?;
+    let peak = v.pointer("/r128/tp")?.as_f64()?;
+    // Тишина ниже порога измерения R128 и некорректные значения не нормализуются.
+    if !(-70.0..=0.0).contains(&loudness) || !(-70.0..=20.0).contains(&peak) {
+        return None;
+    }
+    let gain_db = (-23.0 - loudness).min(-1.0 - peak);
+    Some(10f64.powf(gain_db / 20.0) as f32)
 }
 
 /// День по местному времени из даты ISO 8601 с поясом; без времени — как есть.
@@ -1145,6 +1160,23 @@ pub(super) fn parse_lrc(text: &str) -> Vec<SyncLine> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn r128_normalization_respects_loudness_and_true_peak() {
+        for (i, tp, db) in [(-13.0, -0.1, -10.0), (-26.0, -8.0, 3.0), (-30.0, -3.0, 2.0), (-23.0, -1.0, 0.0)] {
+            let t = parse_track(&json!({"id": 1, "title": "A", "r128": {"i": i, "tp": tp}})).unwrap();
+            assert!((20.0 * t.normalization_gain.log10() - db).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_r128_leaves_gain_unchanged() {
+        for r128 in [Value::Null, json!({"i": -23.0}), json!({"tp": -2.0}), json!({"i": "-23", "tp": -2}),
+            json!({"i": -1000, "tp": -2}), json!({"i": -23, "tp": 1000})] {
+            let t = parse_track(&json!({"id": 1, "title": "A", "r128": r128})).unwrap();
+            assert_eq!(t.normalization_gain, 1.0);
+        }
+    }
 
     #[test]
     fn removal_uses_unfiltered_server_order() {

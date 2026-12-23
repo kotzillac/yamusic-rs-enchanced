@@ -7,6 +7,26 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 
 #[test]
+fn normalization_gain_is_bound_to_each_audio_source() {
+    let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let decode = || Decoded::open(Cursor::new(&include_bytes!("../../../tests/fixtures/flac24.m4a")[..])).unwrap();
+    let reference = decode().take(4096).fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!(reference > 0.0);
+
+    engine.q.current = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "A", "r128": {"i": -13, "tp": -1}}));
+    let first = engine.source(decode(), Duration::ZERO);
+    engine.q.current = crate::api::parse_track(&serde_json::json!({"id": 2, "title": "B", "r128": {"i": -29, "tp": -10}}));
+    let second = engine.source(decode(), Duration::ZERO);
+    engine.q.current = None;
+    let third = engine.source(decode(), Duration::ZERO);
+
+    for (src, gain_db) in [(first, -10.0), (second, 6.0), (third, 0.0)] {
+        let peak = src.take(4096).fold(0.0f32, |p, s| p.max(s.abs()));
+        assert!((20.0 * (peak / reference).log10() - gain_db).abs() < 1e-4);
+    }
+}
+
+#[test]
 fn failed_download_does_not_finish_or_repeat_the_track() {
     for repeat in [Repeat::Off, Repeat::One] {
         let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());

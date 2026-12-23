@@ -44,6 +44,9 @@ audiobooks, lyrics, the equalizer, the mini player. And a few things it doesn't 
 - a "Lite" mode without animations;
 - "Listening to …" status in Discord.
 
+During playback, the player automatically normalizes each track to a target of −23 LUFS
+using R128 metadata from Yandex Music. Tracks without this data play at their original level.
+
 <img src="docs/lyrics.gif" width="100%" alt="RS full-screen player: cover on the left, lyrics scrolling along with the track on the right">
 
 ## Numbers
