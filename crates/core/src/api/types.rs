@@ -94,8 +94,7 @@ pub struct Track {
     pub position: Option<u32>,
     /// Пакет волны, из которого пришёл трек: с ним уходит фидбек по этому треку.
     pub batch_id: String,
-    /// Оттенок и энергия трека: по ним «Моя волна» на телефоне красит фон.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    /// Оттенок и энергия трека задают палитру и скорость «Моей волны».
     pub mood: Option<Mood>,
     /// `type` трека: music, podcast-episode, audiobook, fairy-tale… Пусто — music.
     pub kind: String,
@@ -112,7 +111,6 @@ pub struct Track {
 
 /// `trackParameters` из ответа API.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct Mood {
     pub hue: f32,
     pub energy: f32,
@@ -338,14 +336,24 @@ pub struct Search {
 }
 
 /// Строка синхронного текста: с какой секунды и до какой (до метки следующей строки).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SyncLine {
     pub from: f32,
     pub to: Option<f32>,
     pub text: String,
+    /// Фрагменты Enhanced LRC с собственными временными метками.
+    pub words: Vec<SyncWord>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SyncWord {
+    pub from: f32,
+    pub to: Option<f32>,
+    /// Пробелы между словами сохраняются для точного отображения текста.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Lyrics {
     /// Пустой текст — проигрыш: строка есть, но не видна.
     pub synced: Vec<SyncLine>,
@@ -1135,15 +1143,50 @@ pub(super) fn results<T>(v: &Value, key: &str, f: fn(&Value) -> Option<T>) -> Ve
         .unwrap_or_default()
 }
 
-/// LRC как у оригинала: берётся первая метка строки, конец строки — метка следующей.
+/// LRC и Enhanced LRC: квадратные скобки задают время строки, угловые — время слов.
 pub(super) fn parse_lrc(text: &str) -> Vec<SyncLine> {
+    fn time(stamp: &str) -> Option<f32> {
+        let (m, sec) = stamp.split_once(':')?;
+        let m: f32 = if m.is_empty() { 0.0 } else { m.parse().ok()? };
+        let sec: f32 = if sec.is_empty() { 0.0 } else { sec.parse().ok()? };
+        let seconds = m * 60.0 + sec;
+        seconds.is_finite().then_some(seconds)
+    }
+
     fn stamp(line: &str) -> Option<(f32, &str)> {
         let rest = line.trim_start().strip_prefix('[')?;
         let end = rest.find(']')?;
-        let (m, sec) = rest[..end].split_once(':')?;
-        let m: f32 = if m.is_empty() { 0.0 } else { m.parse().ok()? };
-        let sec: f32 = if sec.is_empty() { 0.0 } else { sec.parse().ok()? };
-        Some((m * 60.0 + sec, &rest[end + 1..]))
+        Some((time(&rest[..end])?, &rest[end + 1..]))
+    }
+
+    fn words(text: &str, from: f32, to: Option<f32>) -> Option<Vec<SyncWord>> {
+        let mut words = Vec::new();
+        let mut cursor = 0;
+        let mut start = from;
+        for (i, _) in text.match_indices('<') {
+            let Some(end) = text[i + 1..].find('>').map(|end| i + 1 + end) else { continue };
+            let Some(next) = time(&text[i + 1..end]) else { continue };
+            if cursor < i {
+                words.push(SyncWord { from: start, to: Some(next), text: text[cursor..i].to_string() });
+            }
+            cursor = end + 1;
+            start = next;
+        }
+        // Обычный LRC без меток внутри строки.
+        if cursor == 0 {
+            return None;
+        }
+        if cursor < text.len() {
+            words.push(SyncWord { from: start, to, text: text[cursor..].to_string() });
+        }
+        // Убираем только пробелы по краям строки, сохраняя пробелы между фрагментами.
+        let Some(first) = words.iter().position(|w| !w.text.trim().is_empty()) else { return Some(Vec::new()) };
+        let last = words.iter().rposition(|w| !w.text.trim().is_empty()).unwrap();
+        let mut words: Vec<_> = words.drain(first..=last).collect();
+        words[0].text = words[0].text.trim_start().to_string();
+        let last = words.len() - 1;
+        words[last].text = words[last].text.trim_end().to_string();
+        Some(words)
     }
     let tagged: Vec<(f32, &str)> = text.lines().filter_map(stamp).collect();
     let mut out = Vec::new();
@@ -1151,7 +1194,13 @@ pub(super) fn parse_lrc(text: &str) -> Vec<SyncLine> {
         if rest.is_empty() {
             continue;
         }
-        out.push(SyncLine { from: *from, to: tagged.get(i + 1).map(|n| n.0), text: rest.trim().to_string() });
+        let to = tagged.get(i + 1).map(|n| n.0);
+        let (text, words) = match words(rest, *from, to) {
+            Some(words) => (words.iter().map(|w| w.text.as_str()).collect(), words),
+            None => (rest.trim().to_string(), Vec::new()),
+        };
+        let to = to.or_else(|| words.last().and_then(|w| w.to));
+        out.push(SyncLine { from: *from, to, text, words });
     }
     out
 }
@@ -1217,6 +1266,44 @@ mod tests {
         assert_eq!(l[2].to, Some(80.0));
         assert_eq!(l[0].to, Some(5.99));
         assert_eq!(l[1].text, "");
+        assert!(l.iter().all(|line| line.words.is_empty()));
+    }
+
+    #[test]
+    fn enhanced_lrc() {
+        let l = parse_lrc(
+            "[00:01.00] <00:01.00>Привет, <00:02.50>мир!<00:03.00> \n\
+             [00:04.00] Обычная строка\n\
+             [00:06.00]One <00:07.00>more <00:08.00>line\n\
+             [00:10.00]",
+        );
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].text, "Привет, мир!");
+        assert_eq!(l[0].to, Some(4.0));
+        assert_eq!(
+            l[0].words,
+            vec![
+                SyncWord { from: 1.0, to: Some(2.5), text: "Привет, ".to_string() },
+                SyncWord { from: 2.5, to: Some(3.0), text: "мир!".to_string() },
+            ]
+        );
+        assert_eq!(l[1].text, "Обычная строка");
+        assert!(l[1].words.is_empty());
+        assert_eq!(l[2].text, "One more line");
+        assert_eq!(l[2].words[0].from, 6.0);
+        assert_eq!(l[2].words[2].to, Some(10.0));
+    }
+
+    #[test]
+    fn enhanced_lrc_final_word_and_literal_angle_brackets() {
+        let l = parse_lrc("[00:01]<00:01>Rock <3 <00:02>you<00:03>");
+        assert_eq!(l[0].text, "Rock <3 you");
+        assert_eq!(l[0].to, Some(3.0));
+        assert_eq!(l[0].words[1].to, Some(3.0));
+
+        let l = parse_lrc("[00:01]<00:01>Last word");
+        assert_eq!(l[0].text, "Last word");
+        assert_eq!(l[0].words[0].to, None);
     }
 
     #[test]

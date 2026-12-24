@@ -33,8 +33,6 @@ pub static TAP: Tap = Tap {
     rate: AtomicU32::new(44_100),
 };
 
-// Слушает только пятно на ПК, на Android его нет.
-#[cfg_attr(target_os = "android", allow(dead_code))]
 impl Tap {
     pub fn listen(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);

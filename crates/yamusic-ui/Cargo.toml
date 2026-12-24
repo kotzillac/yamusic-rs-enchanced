@@ -1,0 +1,13 @@
+[package]
+name = "yamusic-ui"
+version = "1.2.2"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+slint.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"

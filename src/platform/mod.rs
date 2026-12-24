@@ -16,7 +16,7 @@ pub mod thumbbar;
 pub mod tray;
 pub mod update;
 
-use yamusic_core::player::{Player, Repeat};
+use yamusic_core::player::{Player, Repeat, Shared};
 use std::sync::Arc;
 
 /// Команды управления воспроизведением от системного медиаплеера (SMTC / MPRIS).
@@ -61,12 +61,37 @@ impl PlatformHandles {
         self.discord.cfg.lock().unwrap().enabled = on;
     }
 
-    /// Обновить кнопки управления в превью панели задач Windows.
-    pub fn update_taskbar(&self, window: &slint::Window, has_track: bool, playing: bool) {
+    /// Обновить кнопки и запросить обложку для миниатюры панели задач Windows.
+    pub fn update_taskbar(&self, window: &slint::Window, state: &Shared, started: bool, liked: bool) -> Option<(String, u32)> {
         #[cfg(windows)]
-        thumbbar::update(window, has_track, playing);
+        {
+            let track = state.track.as_ref().filter(|_| started);
+            let music = track.is_some_and(|t| !t.is_nonmusic());
+            let controls = thumbbar::State {
+                has_track: track.is_some(),
+                playing: state.playing,
+                liked,
+                disliked: state.disliked,
+                shuffle: state.shuffle,
+                repeat: state.repeat,
+                can_shuffle: music && state.source.station().is_none(),
+                can_repeat: music,
+            };
+            let url = track.and_then(|t| t.cover_url(thumbbar::COVER_SIZE));
+            thumbbar::update(window, controls, url).map(|url| (url, thumbbar::COVER_SIZE))
+        }
         #[cfg(not(windows))]
-        let _ = (window, has_track, playing);
+        {
+            let _ = (window, state, started, liked);
+            None
+        }
+    }
+
+    pub fn set_taskbar_cover(url: &str, image: &slint::Image) {
+        #[cfg(windows)]
+        thumbbar::set_cover(url, image);
+        #[cfg(not(windows))]
+        let _ = (url, image);
     }
 }
 

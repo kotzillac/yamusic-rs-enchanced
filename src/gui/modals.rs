@@ -25,6 +25,28 @@ const DONATE_URL: &str = "https://pay.cloudtips.ru/p/befb620d";
 pub(super) const SUPPORT_CHAT: &str =
     "https://yandex.ru/chat?context=%7B%22entrypoint%22%3A%22web_desktop%22%7D#/user/ee219503-b69b-9484-405b-6877a510e13c";
 
+pub(super) fn apply_ai_lyrics_settings(app: &App, cfg: &Config) {
+    let quality = match cfg.ai_lyrics_quality.as_str() {
+        "precise" => "precise",
+        "balanced" => "balanced",
+        "fast" => "fast",
+        _ => "high",
+    };
+    let device = match cfg.ai_lyrics_device.as_str() {
+        "gpu" => "gpu",
+        "cpu" => "cpu",
+        _ => "auto",
+    };
+    app.set_ai_lyrics_enabled(cfg.ai_lyrics_enabled);
+    app.set_ai_lyrics_automatic(cfg.ai_lyrics_automatic);
+    app.set_ai_lyrics_quality(quality.into());
+    app.set_ai_lyrics_device(device.into());
+    app.set_ai_lyrics_vocals(cfg.ai_lyrics_vocals);
+    app.set_ai_lyrics_word_sync(cfg.ai_lyrics_word_sync);
+    app.set_ai_lyrics_gpu_supported(yamusic_core::lyrics::gpu_supported());
+    app.set_ai_lyrics_model_status(yamusic_core::lyrics::model_status(cfg).into());
+}
+
 pub(super) fn music_dir(cfg: &Config) -> std::path::PathBuf {
     if !cfg.download_dir.is_empty() {
         return cfg.download_dir.clone().into();
@@ -222,6 +244,87 @@ impl Ctx {
         let ui = self.ui();
         let app = ui.global::<App>();
         match id {
+            "ai-lyrics" | "ai-lyrics-automatic" | "ai-lyrics-vocals" | "ai-lyrics-word-sync"
+            | "ai-lyrics-quality:precise" | "ai-lyrics-quality:high"
+            | "ai-lyrics-quality:balanced" | "ai-lyrics-quality:fast"
+            | "ai-lyrics-device:auto" | "ai-lyrics-device:gpu" | "ai-lyrics-device:cpu" => {
+                let cfg = {
+                    let mut st = self.st.borrow_mut();
+                    let cfg = &mut st.cfg;
+                    match id {
+                        "ai-lyrics" => cfg.ai_lyrics_enabled = !cfg.ai_lyrics_enabled,
+                        "ai-lyrics-automatic" => cfg.ai_lyrics_automatic = !cfg.ai_lyrics_automatic,
+                        "ai-lyrics-vocals" => cfg.ai_lyrics_vocals = !cfg.ai_lyrics_vocals,
+                        "ai-lyrics-word-sync" => cfg.ai_lyrics_word_sync = !cfg.ai_lyrics_word_sync,
+                        _ => {
+                            if let Some(quality) = id.strip_prefix("ai-lyrics-quality:") {
+                                cfg.ai_lyrics_quality = quality.into();
+                            } else if let Some(device) = id.strip_prefix("ai-lyrics-device:") {
+                                if device == "gpu" && !yamusic_core::lyrics::gpu_supported() {
+                                    return;
+                                }
+                                cfg.ai_lyrics_device = device.into();
+                            }
+                        }
+                    }
+                    cfg.save();
+                    cfg.clone()
+                };
+                apply_ai_lyrics_settings(&app, &cfg);
+                yamusic_core::lyrics::configure(&cfg);
+                self.ai_lyrics_settings_changed();
+            }
+            "ai-lyrics-download-models" | "ai-lyrics-remove-models" | "ai-lyrics-clear-cache" => {
+                if app.get_ai_lyrics_model_busy() {
+                    return;
+                }
+                // Иначе автоматическое распознавание тут же скачает удалённые модели.
+                if id == "ai-lyrics-remove-models" && app.get_ai_lyrics_enabled() {
+                    let cfg = {
+                        let mut st = self.st.borrow_mut();
+                        st.cfg.ai_lyrics_enabled = false;
+                        st.cfg.save();
+                        st.cfg.clone()
+                    };
+                    apply_ai_lyrics_settings(&app, &cfg);
+                    yamusic_core::lyrics::configure(&cfg);
+                    self.ai_lyrics_settings_changed();
+                }
+                app.set_ai_lyrics_model_busy(true);
+                let cfg = self.st.borrow().cfg.clone();
+                let action = id.to_string();
+                std::thread::spawn(move || {
+                    let result = match action.as_str() {
+                        "ai-lyrics-download-models" => yamusic_core::lyrics::download_models(&cfg),
+                        "ai-lyrics-remove-models" => yamusic_core::lyrics::remove_models(&cfg),
+                        _ => yamusic_core::lyrics::clear_cache(),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || with_ctx(|c| {
+                        let ui = c.ui();
+                        let app = ui.global::<App>();
+                        app.set_ai_lyrics_model_busy(false);
+                        let cfg = c.st.borrow().cfg.clone();
+                        app.set_ai_lyrics_model_status(yamusic_core::lyrics::model_status(&cfg).into());
+                        match result {
+                            Ok(()) => match action.as_str() {
+                                "ai-lyrics-clear-cache" => {
+                                    c.ai_lyrics_cache_cleared();
+                                    c.toast("Кэш текстов очищен");
+                                }
+                                "ai-lyrics-download-models" => {
+                                    c.ai_lyrics_settings_changed();
+                                    c.toast("Модели загружены");
+                                }
+                                _ => {
+                                    c.ai_lyrics_settings_changed();
+                                    c.toast("Модели удалены");
+                                }
+                            },
+                            Err(err) => c.toast(err),
+                        }
+                    }));
+                });
+            }
             "clear" => {
                 self.images.clear();
                 sys::release_memory();

@@ -121,7 +121,11 @@ impl Ctx {
         app.set_has_track(started && s.track.is_some());
         app.set_playing(s.playing);
         app.set_user_paused(s.paused);
-        self.platform.update_taskbar(ui.window(), started && s.track.is_some(), s.playing);
+        let liked = started && s.track.as_ref().is_some_and(|t| self.player.is_liked(&t.id));
+        if let Some((url, size)) = self.platform.update_taskbar(ui.window(), &s, started, liked) {
+            let cover = url.clone();
+            self.images.get(&url, size, move |img| crate::platform::PlatformHandles::set_taskbar_cover(&cover, img));
+        }
         self.update_source(&s.source);
         app.set_likes_revision(s.likes_revision);
         app.set_loading(s.loading);
@@ -154,7 +158,7 @@ impl Ctx {
         app.set_can_prev(s.track.is_some());
         let playing_now = started && s.playing;
         self.sync_vibe(playing_now, s.track.as_ref().and_then(|t| t.color));
-        self.sync_vibe_anim(playing_now, s.track.as_ref().and_then(|t| t.color));
+        self.sync_vibe_anim(playing_now, s.track.as_ref());
 
         self.sync_trailer(&s);
         self.sync_queue(&s);
@@ -166,19 +170,22 @@ impl Ctx {
         }
         let tid = s.track.as_ref().map(|t| t.id.clone());
         if self.st.borrow().lyrics.track != tid {
-            self.st.borrow_mut().lyrics.track = tid;
+            self.lyrics_track_changed(tid);
             self.reset_lyrics();
         }
+        self.sync_automatic_lyrics(s.track.as_ref().filter(|_| playing_now && !s.loading));
+        app.set_has_lyrics(started && s.track.as_ref().is_some_and(|t| self.has_lyrics(t)));
         self.update_lyric_current(s.position);
         if app.get_fullscreen() && app.get_fs_mode() == 2 {
             self.sync_lyrics();
         }
+        self.sync_track_card_lyrics();
+        self.sync_dialog_lyrics();
         let Some(t) = s.track.filter(|_| started) else {
             app.set_title(SharedString::new());
             app.set_artists(SharedString::new());
             return;
         };
-        let liked = self.player.is_liked(&t.id);
         app.set_liked(liked);
         self.vibe_like(&t.id, liked);
         app.set_disliked(s.disliked);
@@ -198,7 +205,6 @@ impl Ctx {
             app.set_track_version(t.version.clone().into());
             app.set_track_album(t.album_title.clone().into());
             app.set_track_explicit(t.explicit);
-            app.set_has_lyrics(t.lyrics);
             if let Some(c) = t.color {
                 app.set_tint(player_tint(c));
                 app.set_accent(rgb(c));

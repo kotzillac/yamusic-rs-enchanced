@@ -5,7 +5,6 @@ mod covers;
 mod download;
 mod home;
 mod media;
-mod mood;
 mod now;
 mod original;
 mod pages;
@@ -116,7 +115,7 @@ fn run() -> Result<(), slint::PlatformError> {
     if let Some(top) = sys::status_bar_height() {
         ui.global::<T>().set_top(top);
     }
-    let shader = match original::Apk::open_installed() {
+    match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);
             // В другой версии оригинала иконку могут переименовать: тогда берём её из веб-версии.
@@ -128,22 +127,16 @@ fn run() -> Result<(), slint::PlatformError> {
                     web_icon(sprite.as_ref()?, name)
                 })
             }));
-            original::wave_shader(&mut apk)
         }
         None => {
             log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru, волна своя");
             load_web_assets(&ui);
-            // Свой фон: три мягких пятна из палитры настроения кружат над заголовком.
-            // Комментарии в .frag только латиницей: часть драйверов GLSL ES не берёт остальное.
-            Some(include_str!("wave.frag").to_string())
         }
     };
     profile::load_pictures(&ui);
 
     let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
-    if let Some(src) = shader {
-        install_wave(&ui, src, wave.clone());
-    }
+    install_wave(&ui, wave.clone());
 
     let weak = ui.as_weak();
     let player = Player::spawn(std::sync::Arc::new(move || {
@@ -488,14 +481,17 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
     now::track_changed(s.track.as_ref());
     pages::source_changed(&s);
     let now = ui.global::<Now>();
-    now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
+    let track_id = s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("");
+    let liked = s.track.as_ref().is_some_and(|t| player.is_liked(&t.id));
+    let like = liked && !now.get_liked() && now.get_track_id().as_str() == track_id;
+    now.set_track_id(track_id.into());
     now.set_playing(s.playing);
     now.set_loading(s.loading);
     if s.playing {
         ui.set_started(true);
         warn_no_plus(&s);
     }
-    now.set_liked(s.track.as_ref().is_some_and(|t| player.is_liked(&t.id)));
+    now.set_liked(liked);
     now.set_progress(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });
     now.set_position_text(now::time(s.position).into());
     if s.duration > 0.0 {
@@ -536,7 +532,8 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
         set_queue(ui, &s.upcoming);
         *queue.borrow_mut() = ids;
     }
-    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
+    let mood = s.track.as_ref().and_then(|t| t.mood);
+    if wave.borrow_mut().as_mut().is_some_and(|w| w.sync(mood, s.playing, like && ui.get_wave_moving())) {
         ui.window().request_redraw();
     }
 }
@@ -763,8 +760,9 @@ fn load_icons(mut icon: impl FnMut(&str) -> Option<slint::Image>) -> Icons {
 }
 
 /// Шейдер волны рисуется перед интерфейсом в каждом кадре, пока окно на экране.
-fn install_wave(ui: &App, fragment: String, wave: Rc<RefCell<Option<wave_gl::Wave>>>) {
+fn install_wave(ui: &App, wave: Rc<RefCell<Option<wave_gl::Wave>>>) {
     let weak = ui.as_weak();
+    let redraw = slint::Timer::default();
     let res = ui.window().set_rendering_notifier(move |state, api| match state {
         slint::RenderingState::RenderingSetup => {
             let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
@@ -773,7 +771,7 @@ fn install_wave(ui: &App, fragment: String, wave: Rc<RefCell<Option<wave_gl::Wav
             };
             // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
             let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-            match unsafe { wave_gl::Wave::new(gl, &fragment) } {
+            match unsafe { wave_gl::Wave::new(gl) } {
                 Ok(w) => *wave.borrow_mut() = Some(w),
                 Err(e) => log(format!("волна: {e}")),
             }
@@ -785,12 +783,22 @@ fn install_wave(ui: &App, fragment: String, wave: Rc<RefCell<Option<wave_gl::Wav
                 let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
                 let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
                 unsafe { w.draw(size.width, size.height, shift, motion) };
-                if w.animating() || motion == wave_gl::Motion::Moving {
-                    ui.window().request_redraw();
+                if motion == wave_gl::Motion::Moving && !redraw.running() {
+                    let weak = weak.clone();
+                    redraw.start(slint::TimerMode::Repeated, wave_gl::FRAME, move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.window().request_redraw();
+                        }
+                    });
+                } else if motion == wave_gl::Motion::Still {
+                    redraw.stop();
                 }
             }
         }
-        slint::RenderingState::RenderingTeardown => *wave.borrow_mut() = None,
+        slint::RenderingState::RenderingTeardown => {
+            redraw.stop();
+            *wave.borrow_mut() = None;
+        }
         _ => {}
     });
     if let Err(e) = res {

@@ -1,3 +1,7 @@
+[env]
+# whisper-rs-sys передаёт переменные CMAKE_* в CMake.
+"CMAKE_PROJECT_whisper.cpp_INCLUDE" = { value = "tools/whisper-cuda.cmake", relative = true }
+
 # /Brepro: линкер не пишет в exe время сборки и случайный GUID,
 # поэтому из одних исходников получается байт в байт тот же файл.
 [target.x86_64-pc-windows-msvc]
@@ -5,6 +9,7 @@ rustflags = ["-C", "link-arg=/Brepro"]
 
 # Быстрый цикл без LTO: cargo fast, cargo run-fast, cargo lint, cargo tests.
 [alias]
+cuda = "build --release --features yamusic-core/cuda"
 fast = "build --profile fast"
 run-fast = "run --profile fast"
 lint = "clippy --workspace --all-targets --profile fast -- -D warnings"

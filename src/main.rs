@@ -22,6 +22,9 @@ fn log_panics() {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    if yamusic_core::lyrics::run_cuda_worker_if_requested() {
+        return Ok(());
+    }
     platform::init_config();
     log_panics();
     platform::init_process();
@@ -40,9 +43,13 @@ fn main() -> Result<(), slint::PlatformError> {
         platform::sys::wake_existing();
         return Ok(());
     }
-    // Skia без видеокарты: память не зависит от драйвера (с OpenGL или D3D окно занимает
-    // в 2–3 раза больше). Режим работы («Плавный» или «Лёгкий») меняет только анимации
+    // На Windows Skia использует аппаратное ускорение через Direct3D 12.
+    // На остальных платформах сохраняем программную отрисовку.
+    // Режим работы («Плавный» или «Лёгкий») меняет только анимации
     // и кэши и переключается на лету (gui::apply_mode).
+    #[cfg(target_os = "windows")]
+    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia".into()).require_d3d().select()?;
+    #[cfg(not(target_os = "windows"))]
     slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia-software".into()).select()?;
     // По app_id (Wayland) и WM_CLASS (X11) окружение находит .desktop и значок.
     #[cfg(target_os = "linux")]

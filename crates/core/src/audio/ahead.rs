@@ -144,7 +144,7 @@ const INPUT_CHUNK: usize = 256;
 ///
 /// Задержка фильтра в начале отбрасывается, в конце добирается тишиной, чтобы
 /// длина совпала с отношением частот. Перемотка сбрасывает состояние фильтра.
-struct Resampler<S> {
+pub(crate) struct Resampler<S> {
     source: S,
     sinc: Option<Async<f32>>,
     input_rate: u32,
@@ -166,7 +166,7 @@ struct Resampler<S> {
 }
 
 impl<S: Source<Item = f32>> Resampler<S> {
-    fn new(source: S, output_rate: u32) -> Self {
+    pub(crate) fn new(source: S, output_rate: u32) -> Self {
         let channels = usize::from(source.channels());
         let input_rate = source.sample_rate();
         let same = input_rate == output_rate || input_rate == 0 || output_rate == 0 || channels == 0;

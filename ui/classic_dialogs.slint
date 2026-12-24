@@ -158,7 +158,7 @@ export component ClassicLyrics inherits Dialog {
             width: flick.width - 24px;
             alignment: start;
             ClassicLabel {
-                text: Dialogs.lyrics-loading ? T.t("Загрузка") : Dialogs.lyrics-text != "" ? Dialogs.lyrics-text : T.t("Для этого трека текста пока нет");
+                text: Dialogs.lyrics-status != "" ? Dialogs.lyrics-status : Dialogs.lyrics-loading ? T.t("Загрузка") : Dialogs.lyrics-text != "" ? Dialogs.lyrics-text : T.t("Для этого трека текста пока нет");
                 wrap: word-wrap;
                 font-size: 14px;
                 color: Classic.fg;
@@ -169,7 +169,19 @@ export component ClassicLyrics inherits Dialog {
                 font-size: 12px;
                 color: Classic.sub;
             }
-            if !Dialogs.lyrics-loading && Dialogs.lyrics-text != "": HorizontalLayout {
+            if !Dialogs.lyrics-loading && Dialogs.lyrics-ai && Dialogs.lyrics-source != "": ClassicLabel {
+                text: "\n" + T.t("Источник: ") + Dialogs.lyrics-source;
+                wrap: word-wrap;
+                font-size: 12px;
+                color: Classic.sub;
+            }
+            if !Dialogs.lyrics-loading && Dialogs.lyrics-action-label != "": ClassicLabel {
+                text: Dialogs.lyrics-action-label;
+                font-size: 14px;
+                color: self.has-hover ? Classic.sub : Classic.indicator;
+                clicked => { Dialogs.lyrics-action(); }
+            }
+            if !Dialogs.lyrics-loading && !Dialogs.lyrics-ai && Dialogs.lyrics-text != "": HorizontalLayout {
                 padding-top: 19px;
                 padding-bottom: 19px;
                 alignment: start;

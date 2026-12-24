@@ -672,6 +672,14 @@ fn install_tray(ui: &AppWindow, player: &Player) {
                 Event::PlayPause => ui.global::<App>().invoke_play_pause(),
                 Event::Prev => p.send(Cmd::Prev),
                 Event::Next => p.send(Cmd::Next),
+                #[cfg(windows)]
+                Event::Shuffle => ui.global::<App>().invoke_toggle_shuffle(),
+                #[cfg(windows)]
+                Event::Dislike => ui.global::<App>().invoke_dislike(),
+                #[cfg(windows)]
+                Event::Like => ui.global::<App>().invoke_like(),
+                #[cfg(windows)]
+                Event::Repeat => ui.global::<App>().invoke_cycle_repeat(),
                 Event::Updates => check_updates_now(&ui),
                 Event::Terms => sys::open_url("https://yandex.ru/legal/music_mobile_agreement/"),
                 Event::Recommendations => sys::open_url("https://music.yandex.ru/legal/recommendations/ru/#music"),

@@ -465,7 +465,7 @@ impl Ctx {
     /// Живое пятно — шейдер оригинала в своём потоке (`src/vibe.rs`), включается настройкой
     /// «Движение волны». Здесь решается, считать ли его сейчас, и передаётся то же, что
     /// оригинал шлёт воркеру. В «Лёгком» режиме остаётся неподвижная картинка.
-    pub(in crate::gui) fn sync_vibe_anim(self: &Rc<Self>, playing: bool, color: Option<[u8; 3]>) {
+    pub(in crate::gui) fn sync_vibe_anim(self: &Rc<Self>, playing: bool, track: Option<&yamusic_core::api::Track>) {
         use crate::vibe::{Msg, Palette};
         let ui = self.ui();
         let app = ui.global::<App>();
@@ -499,9 +499,14 @@ impl Ctx {
         });
         let mut st = self.st.borrow_mut();
         let v = &mut st.wave.vibe;
-        // Цвета трека — пока он играет; на паузе пятно возвращается к цветам «Моей волны»
-        // (`isTrackColors: isPlaying || shuffle`, чанк 4362).
-        let palette = if playing { Palette::from_rgb(vibe_bucket(color).3) } else { Palette::DEFAULT };
+        // trackParameters задают оттенок и скорость. Без них берём оттенок обложки
+        // и энергию playAnimation по умолчанию.
+        let track = track.filter(|_| playing);
+        let palette = match (track.and_then(|t| t.mood), track.and_then(|t| t.color)) {
+            (Some(mood), _) => Palette::from_hue(mood.hue.into()).with_energy(mood.energy.into()),
+            (None, Some(color)) => Palette::from_hue(hsl(color).0.into()),
+            _ => Palette::DEFAULT,
+        };
         if v.palette != Some(palette) {
             v.palette = Some(palette);
             handle.send(Msg::Palette(palette));

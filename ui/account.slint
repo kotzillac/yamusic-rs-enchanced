@@ -502,6 +502,100 @@ export component SettingsPage inherits Rectangle {
             VerticalLayout {
                 spacing: 16px;
                 Label {
+                    text: T.t("Тексты песен");
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.controls-color-primary-text-enabled-variant;
+                }
+                SettingItem {
+                    title: T.t("Распознавание текста с помощью ИИ");
+                    desc: App.ai-lyrics-enabled ? T.t("Локальное распознавание текста по аудио") : T.t("Тексты предоставляются Яндекс Музыкой");
+                    toggle: true;
+                    on: App.ai-lyrics-enabled;
+                    clicked => { App.setting("ai-lyrics"); }
+                }
+                if App.ai-lyrics-enabled: VerticalLayout {
+                    spacing: 16px;
+                    SettingItem {
+                        title: T.t("Автоматическое распознавание");
+                        desc: T.t("При первом прослушивании трека");
+                        toggle: true;
+                        on: App.ai-lyrics-automatic;
+                        clicked => { App.setting("ai-lyrics-automatic"); }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        Label {
+                            text: T.t("Режим распознавания");
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.controls-color-primary-text-enabled-variant;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            PillButton { text: T.t("Точный"); primary: App.ai-lyrics-quality == "precise"; clicked => { App.setting("ai-lyrics-quality:precise"); } }
+                            PillButton { text: T.t("Высокий"); primary: App.ai-lyrics-quality == "high"; clicked => { App.setting("ai-lyrics-quality:high"); } }
+                            PillButton { text: T.t("Средний"); primary: App.ai-lyrics-quality == "balanced"; clicked => { App.setting("ai-lyrics-quality:balanced"); } }
+                            PillButton { text: T.t("Быстрый"); primary: App.ai-lyrics-quality == "fast"; clicked => { App.setting("ai-lyrics-quality:fast"); } }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        Label {
+                            text: T.t("Устройство распознавания");
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.controls-color-primary-text-enabled-variant;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            PillButton { text: T.t("Авто"); primary: App.ai-lyrics-device == "auto"; clicked => { App.setting("ai-lyrics-device:auto"); } }
+                            if App.ai-lyrics-gpu-supported || App.ai-lyrics-device == "gpu": PillButton { text: "GPU"; primary: App.ai-lyrics-device == "gpu"; clicked => { App.setting("ai-lyrics-device:gpu"); } }
+                            PillButton { text: "CPU"; primary: App.ai-lyrics-device == "cpu"; clicked => { App.setting("ai-lyrics-device:cpu"); } }
+                        }
+                        if !App.ai-lyrics-gpu-supported: Label {
+                            text: T.t("Ускорение на GPU недоступно");
+                            font-size: 12px;
+                            color: Theme.controls-color-primary-text-enabled;
+                        }
+                    }
+                    SettingItem {
+                        title: T.t("Отделение вокала");
+                        desc: T.t("Улучшает распознавание слов на фоне музыки");
+                        toggle: true;
+                        on: App.ai-lyrics-vocals;
+                        clicked => { App.setting("ai-lyrics-vocals"); }
+                    }
+                    SettingItem {
+                        title: T.t("Пословная синхронизация");
+                        desc: T.t("Подсветка отдельных слов как в караоке");
+                        toggle: true;
+                        on: App.ai-lyrics-word-sync;
+                        clicked => { App.setting("ai-lyrics-word-sync"); }
+                    }
+                }
+                Label {
+                    text: T.t(App.ai-lyrics-model-busy ? "Обработка моделей и кэша…" : App.ai-lyrics-model-status);
+                    wrap: word-wrap;
+                    font-size: 12px;
+                    color: Theme.controls-color-primary-text-enabled;
+                }
+                if !App.ai-lyrics-model-busy: VerticalLayout {
+                    spacing: 16px;
+                    SettingItem {
+                        title: T.t("Загрузить модели");
+                        desc: T.t("Подготовить локальное распознавание");
+                        clicked => { App.setting("ai-lyrics-download-models"); }
+                    }
+                    SettingItem { title: T.t("Удалить модели"); clicked => { App.setting("ai-lyrics-remove-models"); } }
+                    SettingItem { title: T.t("Очистить кэш текстов"); clicked => { App.setting("ai-lyrics-clear-cache"); } }
+                }
+            }
+            VerticalLayout {
+                spacing: 16px;
+                Label {
                     height: 24px;
                     text: T.t("Режим работы");
                     vertical-alignment: center;

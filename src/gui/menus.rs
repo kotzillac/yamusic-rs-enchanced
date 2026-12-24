@@ -72,7 +72,7 @@ impl Ctx {
             items.push(self.menu_entry("queue", "Открыть очередь", icons.get_m_queue(), false));
         }
         items.push(self.menu_entry("playlist", "Добавить в плейлист", icons.get_m_add_playlist(), true));
-        if t.lyrics && (current || classic) {
+        if self.has_lyrics(&t) && (current || classic) {
             items.push(self.menu_entry("lyrics", "Показать текст песни", icons.get_m_lyrics(), false));
         }
         items.push(self.menu_entry("share", "Поделиться", icons.get_m_share(), true));
@@ -123,7 +123,7 @@ impl Ctx {
         let repeat_icon = if s.repeat == Repeat::One { icons.get_m_repeat_one() } else { icons.get_m_repeat() };
         let repeat = MenuEntry { divider: !items.is_empty(), lit: s.repeat != Repeat::Off, ..self.menu_entry("wave-repeat", "Повторять", repeat_icon, false) };
         items.push(repeat);
-        if t.lyrics {
+        if self.has_lyrics(&t) {
             items.push(self.menu_entry("lyrics", "Показать текст песни", icons.get_m_sync_lyrics(), false));
         }
         items.push(self.menu_entry("queue", "Открыть очередь", icons.get_m_queue(), false));

@@ -130,9 +130,15 @@ export component TrackCard inherits Rectangle {
                 }
             }
 
-            if App.track-card-lyrics.length > 0: VerticalLayout {
+            if App.track-card-lyrics.length > 0 || App.track-card-lyrics-status != "" || App.track-card-lyrics-action != "": VerticalLayout {
                 spacing: Theme.spacer-size-m;
                 Heading { text: T.t("Текст"); }
+                if App.track-card-lyrics-status != "": Label {
+                    text: App.track-card-lyrics-status;
+                    wrap: word-wrap;
+                    font-size: Theme.font-size-label-m;
+                    color: Theme.controls-color-primary-text-enabled;
+                }
                 for line[i] in root.full-lyrics ? App.track-card-lyrics : App.track-card-lyrics-preview: Label {
                     text: line;
                     wrap: word-wrap;
@@ -149,6 +155,16 @@ export component TrackCard inherits Rectangle {
                     read-ta := TouchArea {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => { root.full-lyrics = true; }
+                    }
+                }
+                if App.track-card-lyrics-action != "": Label {
+                    text: App.track-card-lyrics-action;
+                    font-size: Theme.font-size-label-m;
+                    font-weight: 500;
+                    color: action-ta.has-hover ? Theme.controls-color-primary-text-enabled-variant : Theme.controls-color-primary-text-enabled;
+                    action-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { App.track-card-action("lyrics"); }
                     }
                 }
             }

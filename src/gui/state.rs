@@ -168,6 +168,9 @@ pub(super) struct LyricsState {
     pub target: i32,
     pub wheel_timer: Option<Timer>,
     pub mouse_timer: Option<Timer>,
+    pub jobs: HashMap<String, super::lyrics::Job>,
+    pub next_job: u64,
+    pub automatic_since: Option<(String, Instant)>,
 }
 
 impl Default for LyricsState {
@@ -180,6 +183,9 @@ impl Default for LyricsState {
             target: -1,
             wheel_timer: None,
             mouse_timer: None,
+            jobs: HashMap::new(),
+            next_job: 0,
+            automatic_since: None,
         }
     }
 }

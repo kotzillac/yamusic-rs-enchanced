@@ -9,6 +9,7 @@ use yamusic_core::data::net_store::{Data, Net};
 
 use super::super::covers::{self, CoverModel};
 use super::super::{with_ctx, App, AppWindow, Ctx, Dialogs, Page, PickItem};
+use super::super::lyrics::View;
 
 #[derive(Default)]
 struct Pick {
@@ -22,6 +23,7 @@ struct Pick {
 
 thread_local! {
     static LYRICS: RefCell<Option<Track>> = const { RefCell::new(None) };
+    static LYRICS_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
     static PICK: RefCell<Pick> = RefCell::default();
 }
 
@@ -37,6 +39,8 @@ impl Ctx {
         d.set_lyrics_artists(t.artists.clone().into());
         d.set_lyrics_text(SharedString::new());
         d.set_lyrics_writers(SharedString::new());
+        d.set_lyrics_source(SharedString::new());
+        LYRICS_KEY.set(None);
         d.set_lyrics_width(0.0);
         d.set_lyrics_cover(Image::default());
         let size = self.size_for(74.0);
@@ -58,13 +62,29 @@ impl Ctx {
     }
 
     fn show_lyrics(&self) {
-        let (net, id) = (self.st.borrow().net.clone(), LYRICS.with_borrow(|l| l.as_ref().map(|t| t.id.clone())));
-        let (Some(net), Some(id)) = (net, id) else { return };
+        let Some(track) = LYRICS.with_borrow(|l| l.clone()) else { return };
         let ui = self.ui();
         let d = ui.global::<Dialogs>();
-        let data = net.get(&format!("lyrics:{id}"));
-        d.set_lyrics_loading(data.is_none());
-        let Some(Ok(data)) = data else { return };
+        let key = self.lyrics_key(&track);
+        let view = self.lyrics_view(&track, self.ai_lyrics_automatic(), false);
+        let ai = self.ai_lyrics_enabled();
+        let (status, action, loading) = view.presentation(ai);
+        d.set_lyrics_loading(loading);
+        d.set_lyrics_status(status.into());
+        d.set_lyrics_action_label(action.into());
+        d.set_lyrics_ai(ai);
+        let View::Ready(data) = view else {
+            if LYRICS_KEY.replace(None).is_some() {
+                d.set_lyrics_text(SharedString::new());
+                d.set_lyrics_writers(SharedString::new());
+                d.set_lyrics_source(SharedString::new());
+                d.set_lyrics_width(0.0);
+            }
+            return;
+        };
+        if LYRICS_KEY.with_borrow(|current| current.as_deref() == Some(key.as_str())) {
+            return;
+        }
         let Data::Lyrics(l) = &*data else { return };
         let text = if l.synced.is_empty() {
             l.text.join("\n")
@@ -74,6 +94,14 @@ impl Ctx {
         d.set_lyrics_width(text.lines().map(|line| super::text_width(line, false)).fold(0.0, f32::max));
         d.set_lyrics_text(text.trim().into());
         d.set_lyrics_writers(l.writers.clone().into());
+        d.set_lyrics_source(l.source.clone().into());
+        LYRICS_KEY.set(Some(key));
+    }
+
+    pub(in crate::gui) fn sync_dialog_lyrics(&self) {
+        if self.ui().global::<Dialogs>().get_lyrics_open() {
+            self.show_lyrics();
+        }
     }
 
     /// Окно «Добавить в плейлист» для треков.
@@ -244,6 +272,11 @@ pub(in crate::gui) fn register(ui: &AppWindow) {
             }
         })
     });
+    d.on_lyrics_action(|| with_ctx(|c| {
+        if let Some(track) = LYRICS.with_borrow(|l| l.clone()) {
+            c.lyrics_action(&track);
+        }
+    }));
     d.on_picker_filter(|text| {
         PICK.with_borrow_mut(|p| p.filter = text.trim().to_string());
         with_ctx(|c| c.show_picker());

@@ -8,14 +8,18 @@ description = "Яндекс Музыка RS — неофициальный кл�
 repository = "https://github.com/SpolzerMod/yamusic-rs"
 
 [workspace]
-members = [".", "crates/core"]
-default-members = [".", "crates/core"]
+members = [".", "crates/core", "crates/yamusic-ui"]
+default-members = [".", "crates/core", "crates/yamusic-ui"]
 exclude = ["android"]
+
+[workspace.dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "unstable-fontique-012", "unstable-winit-030"] }
 
 [dependencies]
 yamusic-core = { path = "crates/core", features = ["socks"] }
+yamusic-ui = { path = "crates/yamusic-ui" }
 skia-safe = { version = "0.157.0", default-features = false }
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "unstable-fontique-012", "unstable-winit-030"] }
+slint.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "rustls-tls-native-roots", "gzip", "socks"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -75,9 +79,6 @@ secret-service = { version = "5.2", default-features = false, features = ["rt-as
 # Системный трей StatusNotifierItem через тот же zbus 5 + async-io, без GTK.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
-[build-dependencies]
-slint-build = "1.19"
-
 # Slint 1.19.1 с выделяемым текстом: вес шрифта, многоточие и клик у StyledText (vendor/README.md).
 [patch.crates-io]
 i-slint-core = { path = "vendor/i-slint-core" }
@@ -86,17 +87,20 @@ i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
 
 [profile.release]
 opt-level = 3
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "abort"
 
 [profile.fast]
 inherits = "release"
 lto = "off"
-opt-level = 1
+opt-level = 0
 codegen-units = 64
 incremental = true
+
+[profile.fast.package."*"]
+opt-level = 1
 
 # Пакет для Debian и Ubuntu: `cargo deb` (cargo install cargo-deb).
 # X11, Wayland и xkbcommon winit открывает сам во время работы, dpkg-shlibdeps их не видит.

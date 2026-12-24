@@ -148,6 +148,10 @@ impl Ctx {
             }
             Page::Chart => self.refresh_chart(),
             Page::History => self.enter_history(),
+            Page::Settings => {
+                let st = self.st.borrow();
+                app.set_ai_lyrics_model_status(yamusic_core::lyrics::model_status(&st.cfg).into());
+            }
             Page::Grid => {
                 if let Some(k) = key {
                     let previous = self.st.borrow_mut().browse.grid_key.replace(k.clone());

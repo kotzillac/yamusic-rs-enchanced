@@ -7,6 +7,7 @@ license = "GPL-3.0-only"
 publish = false
 
 [features]
+cuda = ["whisper-rs/cuda"]
 socks = ["reqwest/socks"]
 
 [dependencies]
@@ -25,3 +26,11 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 miniz_oxide = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+whisper-rs = "0.16"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "download-binaries"] }
+rustfft = "6.4"
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["directml"] }

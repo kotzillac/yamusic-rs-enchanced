@@ -302,6 +302,59 @@ export component ClassicSettings inherits Rectangle {
                         }
                     }
                     SwitchItem {
+                        title: T.t("Распознавание текста с помощью ИИ");
+                        desc: App.ai-lyrics-enabled ? T.t("Локальное распознавание текста по аудио") : T.t("Тексты предоставляются Яндекс Музыкой");
+                        on: App.ai-lyrics-enabled;
+                        clicked => { App.setting("ai-lyrics"); }
+                    }
+                    if App.ai-lyrics-enabled: VerticalLayout {
+                        alignment: start;
+                        SwitchItem {
+                            title: T.t("Автоматическое распознавание");
+                            desc: T.t("При первом прослушивании трека");
+                            on: App.ai-lyrics-automatic;
+                            clicked => { App.setting("ai-lyrics-automatic"); }
+                        }
+                        Heading { text: T.t("Режим распознавания"); }
+                        Rectangle { height: 12px; }
+                        RadioOption { text: T.t("Точный"); selected: App.ai-lyrics-quality == "precise"; clicked => { App.setting("ai-lyrics-quality:precise"); } }
+                        RadioOption { text: T.t("Высокий"); selected: App.ai-lyrics-quality == "high"; clicked => { App.setting("ai-lyrics-quality:high"); } }
+                        RadioOption { text: T.t("Средний"); selected: App.ai-lyrics-quality == "balanced"; clicked => { App.setting("ai-lyrics-quality:balanced"); } }
+                        RadioOption { text: T.t("Быстрый"); selected: App.ai-lyrics-quality == "fast"; clicked => { App.setting("ai-lyrics-quality:fast"); } }
+                        Rectangle { height: 26px; }
+                        Heading { text: T.t("Устройство распознавания"); }
+                        Rectangle { height: 12px; }
+                        RadioOption { text: T.t("Авто"); selected: App.ai-lyrics-device == "auto"; clicked => { App.setting("ai-lyrics-device:auto"); } }
+                        if App.ai-lyrics-gpu-supported || App.ai-lyrics-device == "gpu": RadioOption { text: "GPU"; selected: App.ai-lyrics-device == "gpu"; clicked => { App.setting("ai-lyrics-device:gpu"); } }
+                        RadioOption { text: "CPU"; selected: App.ai-lyrics-device == "cpu"; clicked => { App.setting("ai-lyrics-device:cpu"); } }
+                        if !App.ai-lyrics-gpu-supported: Note { text: T.t("Ускорение на GPU недоступно"); }
+                        Rectangle { height: 26px; }
+                        SwitchItem {
+                            title: T.t("Отделение вокала");
+                            desc: T.t("Улучшает распознавание слов на фоне музыки");
+                            on: App.ai-lyrics-vocals;
+                            clicked => { App.setting("ai-lyrics-vocals"); }
+                        }
+                        SwitchItem {
+                            title: T.t("Пословная синхронизация");
+                            desc: T.t("Подсветка отдельных слов как в караоке");
+                            on: App.ai-lyrics-word-sync;
+                            clicked => { App.setting("ai-lyrics-word-sync"); }
+                        }
+                    }
+                    Heading { text: T.t("Управление моделями"); }
+                    Rectangle { height: 10px; }
+                    Note { text: T.t(App.ai-lyrics-model-busy ? "Обработка моделей и кэша…" : App.ai-lyrics-model-status); }
+                    Rectangle { height: 12px; }
+                    if !App.ai-lyrics-model-busy: VerticalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        RoundAction { text: T.t("Загрузить модели"); clicked => { App.setting("ai-lyrics-download-models"); } }
+                        RoundAction { text: T.t("Удалить модели"); clicked => { App.setting("ai-lyrics-remove-models"); } }
+                        RoundAction { text: T.t("Очистить кэш текстов"); clicked => { App.setting("ai-lyrics-clear-cache"); } }
+                    }
+                    Rectangle { height: 32px; }
+                    SwitchItem {
                         title: T.t("Меньше ИИ");
                         desc: T.t("В рекомендациях будет реже встречаться музыка, созданная с помощью ИИ");
                         on: App.less-ai;

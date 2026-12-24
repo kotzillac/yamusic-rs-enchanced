@@ -11,10 +11,12 @@ use yamusic_core::fmt::tracks_word;
 use yamusic_core::player::ListKind;
 
 use super::{with_ctx, App, Ctx, Page};
+use super::lyrics::View;
 
 thread_local! {
     /// Трек в карточке и похожие на него: по ним работают кнопки и строки.
     static TC: RefCell<(Option<Track>, Vec<Track>)> = const { RefCell::new((None, Vec::new())) };
+    static TC_LYRICS_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 impl Ctx {
@@ -28,6 +30,7 @@ impl Ctx {
         app.set_track_card_liked(self.player.is_liked(&t.id));
         app.set_track_card_lyrics(ModelRc::default());
         app.set_track_card_lyrics_preview(ModelRc::default());
+        TC_LYRICS_KEY.set(None);
         app.set_track_card_similar(ModelRc::default());
         app.set_track_card_album_cover(Image::default());
         // Альбом открытой страницы знает число треков; иначе только название.
@@ -53,13 +56,10 @@ impl Ctx {
             });
         }
         app.set_track_card_open(true);
+        self.sync_track_card_lyrics();
         let api = net.api.clone();
         std::thread::spawn(move || {
-            let (lyrics, similar) = std::thread::scope(|s| {
-                let lyrics = t.lyrics.then(|| s.spawn(|| api.lyrics(&t.id)));
-                let similar = api.similar_tracks(&t.id);
-                (lyrics.and_then(|h| h.join().ok()).and_then(Result::ok), similar.unwrap_or_default())
-            });
+            let similar = api.similar_tracks(&t.id).unwrap_or_default();
             let _ = slint::invoke_from_event_loop(move || {
                 with_ctx(|c| {
                     if !TC.with(|tc| tc.borrow().0.as_ref().is_some_and(|x| x.id == t.id)) {
@@ -68,21 +68,48 @@ impl Ctx {
                     let similar: Vec<Track> = similar.into_iter().take(5).collect();
                     let ui = c.ui();
                     let app = ui.global::<App>();
-                    if let Some(l) = lyrics {
-                        let lines: Vec<SharedString> = if l.text.is_empty() {
-                            l.synced.iter().map(|s| s.text.as_str()).filter(|s| !s.is_empty()).map(SharedString::from).collect()
-                        } else {
-                            l.text.iter().map(|s| SharedString::from(s.as_str())).collect()
-                        };
-                        let preview: Vec<SharedString> = lines.iter().take(4).cloned().collect();
-                        app.set_track_card_lyrics_preview(ModelRc::from(Rc::new(VecModel::from(preview))));
-                        app.set_track_card_lyrics(ModelRc::from(Rc::new(VecModel::from(lines))));
-                    }
                     app.set_track_card_similar(c.track_model(&similar));
                     TC.with(|tc| tc.borrow_mut().1 = similar);
                 })
             });
         });
+    }
+
+    pub(super) fn sync_track_card_lyrics(&self) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if !app.get_track_card_open() {
+            return;
+        }
+        let Some(track) = self.track_card_track() else { return };
+        let key = self.lyrics_key(&track);
+        let view = self.lyrics_view(&track, self.ai_lyrics_automatic(), false);
+        let (status, action, _) = view.presentation(self.ai_lyrics_enabled());
+        app.set_track_card_lyrics_status(status.into());
+        app.set_track_card_lyrics_action(action.into());
+        match view {
+            View::Ready(data) => {
+                if TC_LYRICS_KEY.with_borrow(|current| current.as_deref() == Some(key.as_str())) {
+                    return;
+                }
+                let Data::Lyrics(l) = &*data else { return };
+                let lines: Vec<SharedString> = if l.text.is_empty() {
+                    l.synced.iter().map(|s| s.text.as_str()).filter(|s| !s.is_empty()).map(SharedString::from).collect()
+                } else {
+                    l.text.iter().map(|s| SharedString::from(s.as_str())).collect()
+                };
+                let preview: Vec<SharedString> = lines.iter().take(4).cloned().collect();
+                app.set_track_card_lyrics_preview(ModelRc::from(Rc::new(VecModel::from(preview))));
+                app.set_track_card_lyrics(ModelRc::from(Rc::new(VecModel::from(lines))));
+                TC_LYRICS_KEY.set(Some(key));
+            }
+            _ => {
+                if TC_LYRICS_KEY.replace(None).is_some() {
+                    app.set_track_card_lyrics(ModelRc::default());
+                    app.set_track_card_lyrics_preview(ModelRc::default());
+                }
+            }
+        }
     }
 
     /// Страница альбома догрузилась: у его трека в карточке — число треков.
@@ -106,6 +133,7 @@ impl Ctx {
     pub(super) fn track_card_action(self: &Rc<Self>, action: &str) {
         let Some(t) = self.track_card_track() else { return };
         match action {
+            "lyrics" => self.lyrics_action(&t),
             "play" => {
                 let title = t.title.clone();
                 self.play_tracks(vec![t], 0, ListKind::Tracks, "track-card", &title);

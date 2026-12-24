@@ -345,6 +345,7 @@ component LyricsLoader inherits Rectangle {
 }
 
 component LyricRow inherits Rectangle {
+    in property <bool> enhanced;
     in property <string> text;
     in property <length> font-size;
     in property <float> shade;
@@ -368,7 +369,12 @@ component LyricRow inherits Rectangle {
             // Масштабируем кэш снаружи, чтобы промежуточные размеры не создавали новые глифы.
             cache-rendering-hint: App.motion && root.grow > 0 && root.grow < 1;
             width: parent.width;
-            text: root.text;
+            // Один текстовый блок сохраняет переносы и выделение при смене слова.
+            property <color> current-ink: #e6e6e6.with-alpha(root.fade * (0.38 + 0.62 * App.lyric-progress));
+            property <color> pending-ink: #e6e6e6.with-alpha(root.fade * 0.38);
+            text: root.active && root.enhanced
+                ? @markdown("\{App.lyric-sung}<font color='\{current-ink}'>\{App.lyric-word}</font><font color='\{pending-ink}'>\{App.lyric-rest}</font>")
+                : @markdown("\{root.text}");
             wrap: word-wrap;
             horizontal-alignment: center;
             font-family: "YS Music Headline";
@@ -425,18 +431,42 @@ component SyncLyrics inherits Rectangle {
         y: root.inset;
         width: root.width;
         window-width: root.window-width;
-        paused: !App.playing;
+        paused: App.lyrics-status == "" && !App.playing;
         fade: root.appear;
     }
-    if !App.lyrics-loading && App.lyrics.length == 0: Label {
-        y: root.inset;
+    if App.lyrics-loading && App.lyrics-status != "": Label {
+        y: root.inset + 64px;
         width: root.width;
         horizontal-alignment: center;
-        text: T.t("Текста этой песни пока нет");
-        font-family: "YS Music Headline";
-        font-size: root.font;
-        font-weight: 700;
-        color: #e6e6e6.with-alpha(0.5 * root.appear);
+        wrap: word-wrap;
+        text: App.lyrics-status;
+        font-size: 20px;
+        color: #e6e6e6.with-alpha(0.7 * root.appear);
+    }
+    if !App.lyrics-loading && App.lyrics.length == 0: VerticalLayout {
+        y: root.inset;
+        width: root.width;
+        height: self.preferred-height;
+        spacing: 16px;
+        Label {
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            text: App.lyrics-status != "" ? App.lyrics-status : T.t("Текста этой песни пока нет");
+            font-family: "YS Music Headline";
+            font-size: App.lyrics-status != "" ? min(22px, root.font) : root.font;
+            font-weight: 700;
+            color: #e6e6e6.with-alpha(0.7 * root.appear);
+        }
+        if App.lyrics-action-label != "": Label {
+            horizontal-alignment: center;
+            text: App.lyrics-action-label;
+            font-size: 20px;
+            color: action-ta.has-hover ? #fff : #d9d9d9;
+            action-ta := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { App.lyrics-action(); }
+            }
+        }
     }
 
     list := VerticalLayout {
@@ -465,6 +495,7 @@ component SyncLyrics inherits Rectangle {
             }
         }
         for l[i] in App.lyrics: LyricRow {
+            enhanced: l.enhanced;
             property <bool> target: i + 1 == root.slide;
             text: l.text;
             font-size: root.font;
@@ -501,6 +532,16 @@ component SyncLyrics inherits Rectangle {
                 font-size: max(16px, root.window-width * 0.0125);
                 font-weight: 500;
                 color: #ffffff.with-alpha(0.5 * root.appear);
+            }
+            if App.lyrics-action-label != "": Label {
+                text: App.lyrics-action-label;
+                horizontal-alignment: center;
+                font-size: max(16px, root.window-width * 0.0125);
+                color: redo-ta.has-hover ? #fff : #d9d9d9;
+                redo-ta := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { App.lyrics-action(); }
+                }
             }
         }
     }

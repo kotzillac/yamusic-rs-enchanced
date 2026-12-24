@@ -121,6 +121,8 @@ impl Engine {
             self.fade_in = std::time::Duration::ZERO;
             self.held_pos = Some(0.0);
         }
+        #[cfg(not(target_os = "android"))]
+        crate::lyrics::attach(&t.id, &buf);
         self.current_buf = Some(buf);
         self.sh().format = format;
         self.loaded = true;

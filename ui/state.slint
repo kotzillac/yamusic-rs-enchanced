@@ -47,6 +47,15 @@ export global App {
     callback update-changes();
     // «Проверять обновления» в настройках.
     in property <bool> check-updates: true;
+    in property <bool> ai-lyrics-enabled;
+    in property <bool> ai-lyrics-automatic: true;
+    in property <string> ai-lyrics-quality: "high";
+    in property <string> ai-lyrics-device: "auto";
+    in property <bool> ai-lyrics-vocals: true;
+    in property <bool> ai-lyrics-word-sync: true;
+    in property <bool> ai-lyrics-gpu-supported;
+    in property <string> ai-lyrics-model-status;
+    in property <bool> ai-lyrics-model-busy;
     // Итог последней проверки обновлений для настроек: пусто — ещё не проверяли.
     in property <string> update-status;
     // Проверка не удалась: в настройках ссылка на страницу релизов.
@@ -261,7 +270,14 @@ export global App {
     in property <[TrackItem]> queue;
     in property <[LyricLine]> lyrics;
     in property <int> lyric-current: -1;
+    in property <string> lyric-sung;
+    in property <string> lyric-word;
+    in property <string> lyric-rest;
+    in property <float> lyric-progress;
     in property <bool> lyrics-loading;
+    in property <string> lyrics-status;
+    in property <string> lyrics-action-label;
+    callback lyrics-action();
     in property <string> lyrics-writers;
     in property <string> lyrics-source;
     // Стадия текста, как SyncLyricsScroller: 0 вступление, 1 отсчёт перед первой строкой, 2 строки, 3 финал.
@@ -444,6 +460,8 @@ export global App {
     in property <image> track-card-album-cover;
     in property <[string]> track-card-lyrics;
     in property <[string]> track-card-lyrics-preview;
+    in property <string> track-card-lyrics-status;
+    in property <string> track-card-lyrics-action;
     in property <[TrackItem]> track-card-similar;
     callback track-card-action(string);
     callback track-card-menu(length, length);
@@ -663,6 +681,11 @@ export global Dialogs {
     in property <string> lyrics-writers;
     in property <image> lyrics-cover;
     in property <bool> lyrics-loading;
+    in property <string> lyrics-status;
+    in property <string> lyrics-action-label;
+    in property <string> lyrics-source;
+    in property <bool> lyrics-ai;
+    callback lyrics-action();
     // Ширина самой длинной строки: по ней окно.
     in property <length> lyrics-width;
     callback lyrics-artist();

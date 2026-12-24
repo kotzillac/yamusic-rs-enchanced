@@ -72,6 +72,15 @@ pub struct Config {
     pub add_to_end: bool,
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
+    /// Локальное распознавание текста песни по аудио вместо текстов Яндекс Музыки.
+    pub ai_lyrics_enabled: bool,
+    pub ai_lyrics_automatic: bool,
+    /// precise / high / balanced / fast — режим распознавания.
+    pub ai_lyrics_quality: String,
+    /// auto / gpu / cpu — устройство вычислений.
+    pub ai_lyrics_device: String,
+    pub ai_lyrics_vocals: bool,
+    pub ai_lyrics_word_sync: bool,
     /// Сколько секунд треки перетекают друг в друга; ноль — без кроссфейда.
     pub crossfade_secs: u32,
     /// Длина кроссфейда с ползунка, запоминается и при выключенном.
@@ -132,6 +141,12 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_motion: false,
+            ai_lyrics_enabled: false,
+            ai_lyrics_automatic: true,
+            ai_lyrics_quality: "high".into(),
+            ai_lyrics_device: "auto".into(),
+            ai_lyrics_vocals: true,
+            ai_lyrics_word_sync: true,
             crossfade_secs: 0,
             crossfade_len: CROSSFADE_SECS,
             window_pos: None,
@@ -383,4 +398,31 @@ fn bad_value_resets_only_itself() {
     assert_eq!(c.crossfade_secs, 6);
     assert_eq!(c.volume, Config::default().volume);
     assert_eq!(c.eq_gains, Config::default().eq_gains);
+}
+
+#[cfg(test)]
+#[test]
+fn ai_lyrics_settings_default_off_and_persist() {
+    // Конфиг прежних версий без настроек ИИ должен сохранить источник Яндекса.
+    let mut cfg = Config::parse(r#"{"theme":"dark"}"#).unwrap();
+    assert!(!cfg.ai_lyrics_enabled);
+    assert!(cfg.ai_lyrics_automatic);
+    assert_eq!(cfg.ai_lyrics_quality, "high");
+    assert_eq!(cfg.ai_lyrics_device, "auto");
+    assert!(cfg.ai_lyrics_vocals);
+    assert!(cfg.ai_lyrics_word_sync);
+
+    cfg.ai_lyrics_enabled = true;
+    cfg.ai_lyrics_automatic = false;
+    cfg.ai_lyrics_quality = "precise".into();
+    cfg.ai_lyrics_device = "cpu".into();
+    cfg.ai_lyrics_vocals = false;
+    cfg.ai_lyrics_word_sync = false;
+    let cfg = Config::parse(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert!(cfg.ai_lyrics_enabled);
+    assert!(!cfg.ai_lyrics_automatic);
+    assert_eq!(cfg.ai_lyrics_quality, "precise");
+    assert_eq!(cfg.ai_lyrics_device, "cpu");
+    assert!(!cfg.ai_lyrics_vocals);
+    assert!(!cfg.ai_lyrics_word_sync);
 }
