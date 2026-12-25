@@ -6,14 +6,38 @@ name: Сборка
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  desktop:
+    name: ${{ matrix.os }} / ${{ matrix.cpu }} / ${{ matrix.backend }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows, linux]
+        cpu: [x86-64-v3, x86-64-v4, aarch64]
+        backend: [no-cuda, cuda]
+        include:
+          - os: windows
+            runner: windows-2022
+          - os: windows
+            cpu: aarch64
+            runner: windows-11-arm
+          # Ubuntu 22.04 сохраняет совместимость с glibc 2.35.
+          - os: linux
+            runner: ubuntu-22.04
+          - os: linux
+            cpu: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      VARIANT: ${{ matrix.cpu }}-${{ matrix.backend }}
+      GGML_NATIVE: 'OFF'
+      # В CI нет GPU для автоопределения архитектуры.
+      CMAKE_CUDA_ARCHITECTURES: ${{ matrix.cpu == 'aarch64' && '80-virtual' || '75-virtual;80-virtual' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -27,50 +51,105 @@ jobs:
             exit 1
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-
-      - run: cargo clippy --release --all-targets -- -D warnings
-      - run: cargo test --release
-      - run: cargo build --release
-
-      - name: SHA-256
-        shell: pwsh
-        run: (Get-FileHash target/release/yamusic-rs.exe -Algorithm SHA256).Hash.ToLower()
-
-      # Без zip: из артефактов скачивается сразу yamusic-rs.exe.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: yamusic-rs-exe
-          path: target/release/yamusic-rs.exe
-          archive: false
-
-  # Ubuntu 22.04 — самая старая glibc (2.35) среди поддерживаемых: собранное здесь
-  # запускается и на ней, и на всех более новых дистрибутивах.
-  linux:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Зависимости сборки
+      - name: Зависимости сборки Linux
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libasound2-dev libfontconfig1-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev \
-            libxcursor-dev libxi-dev libxrandr-dev
+            libxcursor-dev libxi-dev libxrandr-dev libclang-dev
+
+      - name: CUDA Toolkit для Linux
+        if: runner.os == 'Linux' && matrix.backend == 'cuda'
+        run: |
+          arch=${{ matrix.cpu == 'aarch64' && 'sbsa' || 'x86_64' }}
+          repo="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/$arch"
+          curl -fsSL --retry 3 "$repo/cuda-keyring_1.1-1_all.deb" -o "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-12-8 cuda-cudart-dev-12-8 \
+            cuda-driver-dev-12-8 libcublas-dev-12-8
+          echo /usr/local/cuda-12.8/bin >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows' && (matrix.backend == 'cuda' || matrix.cpu == 'aarch64')
+        with:
+          arch: ${{ matrix.cpu == 'aarch64' && 'arm64' || 'x64' }}
+
+      - name: Компилятор Whisper для Windows
+        if: runner.os == 'Windows' && (matrix.backend == 'cuda' || matrix.cpu == 'aarch64')
+        run: |
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+          # ggml на Windows ARM64 требует Clang для кода CPU.
+          if ($env:RUNNER_ARCH -eq 'ARM64') {
+            "CMAKE_C_COMPILER=clang-cl" >> $env:GITHUB_ENV
+            "CMAKE_CXX_COMPILER=clang-cl" >> $env:GITHUB_ENV
+            "CMAKE_CUDA_HOST_COMPILER=$((Get-Command cl.exe).Source)" >> $env:GITHUB_ENV
+          }
+
+      - name: CUDA Toolkit для Windows
+        if: runner.os == 'Windows' && matrix.backend == 'cuda'
+        run: ./.github/scripts/install-cuda.ps1
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ matrix.runner == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.VARIANT }}
 
+      # Тесты без target-cpu: на раннере может не быть AVX-512.
       - run: cargo clippy --release --all-targets -- -D warnings
+        if: matrix.cpu == 'x86-64-v3' && matrix.backend == 'no-cuda'
       - run: cargo test --release
-      - run: cargo build --release
+        if: matrix.cpu == 'x86-64-v3' && matrix.backend == 'no-cuda'
 
-      - name: Пакеты
+      - name: Сборка
+        shell: bash
+        env:
+          CPU: ${{ matrix.cpu }}
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          args=()
+          if [[ "$BACKEND" == cuda ]]; then
+            args+=(--features yamusic-core/cuda)
+          fi
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          if [[ "$CPU" == aarch64 ]]; then
+            [[ "$host" == aarch64-* ]] || { echo "::error::Expected ARM64 Rust, got $host"; exit 1; }
+          else
+            export RUSTFLAGS="-C target-cpu=$CPU"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro"
+            fi
+            if [[ "$CPU" == x86-64-v4 ]]; then
+              export GGML_AVX512=ON
+            fi
+          fi
+          # Явный --target оставляет build.rs и процедурные макросы совместимыми с CPU раннера.
+          cargo build --locked --release --target "$host" "${args[@]}"
+          mkdir -p target/release
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
+          cp "target/$host/release/yamusic-rs$exe" target/release/
+
+      - name: EXE и SHA-256
+        if: runner.os == 'Windows'
+        run: |
+          Copy-Item target/release/yamusic-rs.exe "yamusic-rs-$env:VARIANT.exe"
+          (Get-FileHash "yamusic-rs-$env:VARIANT.exe" -Algorithm SHA256).Hash.ToLower()
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: exe-${{ env.VARIANT }}
+          path: yamusic-rs-${{ env.VARIANT }}.exe
+          archive: false
+
+      - name: Пакеты Linux и SHA-256
+        if: runner.os == 'Linux'
         id: pkg
         run: |
           command -v cargo-deb >/dev/null || cargo install --locked cargo-deb
@@ -78,73 +157,33 @@ jobs:
           tools/appimage.sh
           cargo deb --no-build
           cargo generate-rpm
-          echo "deb=$(ls target/debian/*.deb)" >> "$GITHUB_OUTPUT"
-          echo "rpm=$(ls target/generate-rpm/*.rpm)" >> "$GITHUB_OUTPUT"
+          package() {
+            local ext=$1 file=$2
+            local out="${file%.*}-$VARIANT.$ext"
+            mv "$file" "$out"
+            sha256sum "$out"
+            echo "$ext=$out" >> "$GITHUB_OUTPUT"
+          }
+          package AppImage target/appimage/*.AppImage
+          package deb target/debian/*.deb
+          package rpm target/generate-rpm/*.rpm
 
-      - name: SHA-256
-        run: sha256sum target/release/yamusic-rs target/appimage/*.AppImage ${{ steps.pkg.outputs.deb }} ${{ steps.pkg.outputs.rpm }}
-
-      # По файлу на артефакт: без zip каждый скачивается как есть.
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
         with:
-          name: appimage-x86_64
-          path: target/appimage/yamusic-rs-x86_64.AppImage
+          name: appimage-${{ env.VARIANT }}
+          path: ${{ steps.pkg.outputs.AppImage }}
           archive: false
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
         with:
-          name: deb-x86_64
+          name: deb-${{ env.VARIANT }}
           path: ${{ steps.pkg.outputs.deb }}
           archive: false
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
         with:
-          name: rpm-x86_64
-          path: ${{ steps.pkg.outputs.rpm }}
-          archive: false
-
-  # Нативный ARM-раннер на той же Ubuntu 22.04 (glibc 2.35), без qemu и кросс-тулчейна.
-  # Clippy и тесты уже прошли на x86_64, здесь только сборка и пакеты.
-  linux-arm64:
-    runs-on: ubuntu-22.04-arm
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Зависимости сборки
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libasound2-dev libfontconfig1-dev libfreetype-dev             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev             libxcursor-dev libxi-dev libxrandr-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - run: cargo build --release
-
-      - name: Пакеты
-        id: pkg
-        run: |
-          command -v cargo-deb >/dev/null || cargo install --locked cargo-deb
-          command -v cargo-generate-rpm >/dev/null || cargo install --locked cargo-generate-rpm
-          tools/appimage.sh
-          cargo deb --no-build
-          cargo generate-rpm
-          echo "deb=$(ls target/debian/*.deb)" >> "$GITHUB_OUTPUT"
-          echo "rpm=$(ls target/generate-rpm/*.rpm)" >> "$GITHUB_OUTPUT"
-
-      - name: SHA-256
-        run: sha256sum target/release/yamusic-rs target/appimage/*.AppImage ${{ steps.pkg.outputs.deb }} ${{ steps.pkg.outputs.rpm }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: appimage-aarch64
-          path: target/appimage/yamusic-rs-aarch64.AppImage
-          archive: false
-      - uses: actions/upload-artifact@v7
-        with:
-          name: deb-arm64
-          path: ${{ steps.pkg.outputs.deb }}
-          archive: false
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rpm-aarch64
+          name: rpm-${{ env.VARIANT }}
           path: ${{ steps.pkg.outputs.rpm }}
           archive: false
 
@@ -198,7 +237,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, linux-arm64, android]
+    needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -207,6 +246,17 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # Старые ссылки обновлялки Windows и пакетов Linux ведут на сборки без CUDA.
+      - name: Совместимые имена для загрузки
+        working-directory: dist
+        run: |
+          cp yamusic-rs-x86-64-v3-no-cuda.exe yamusic-rs.exe
+          for file in *-x86-64-v3-no-cuda.{AppImage,deb,rpm} *-aarch64-no-cuda.{AppImage,deb,rpm}; do
+            base=${file%-no-cuda.*}
+            base=${base%-x86-64-v3}
+            cp "$file" "${base%-aarch64}.${file##*.}"
+          done
 
       # В «What's Changed» GitHub кладёт только PR: свои коммиты дописываем туда же.
       - name: Заметки релиза
