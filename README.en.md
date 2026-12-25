@@ -180,8 +180,7 @@ Get-FileHash .\yamusic-rs.exe -Algorithm SHA256
 
 The original is a website in Chromium with separate processes for the window, the page, the GPU and
 audio. RS is a regular program: the UI is written in [Slint](https://slint.dev) and drawn by
-[Skia](https://skia.org) on the CPU. A GPU would make scrolling a bit cheaper, but the driver alone
-takes 100–150 MB.
+[Skia](https://skia.org). You can choose the renderer at build time.
 
 #### How do I switch to the classic look?
 
@@ -234,6 +233,19 @@ Details are in [CONTRIBUTING.md](CONTRIBUTING.md).
 The UI isn't drawn by eye: colours and sizes are taken from the original's CSS by scripts in
 `tools/`, new screens are compared with it pixel by pixel. Code layout is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Renderer for Windows and Linux
+
+Windows defaults to Direct3D 12 and Linux to software rendering.
+Choose one command to select the renderer explicitly.
+
+| Renderer | Build command |
+|---|---|
+| Software (CPU) | `cargo build --release --features renderer-software` |
+| Direct3D 12 (Windows only) | `cargo build --release --features renderer-d3d` |
+| Vulkan | `cargo build --release --features renderer-vulkan` |
+
+The flags are mutually exclusive. The Vulkan build requires a compatible driver at runtime.
 
 ### Contributors
 

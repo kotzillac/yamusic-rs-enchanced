@@ -19,6 +19,9 @@ export global Prof {
     in-out property <bool> less-ai;
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
+    in-out property <int> vibe-resolution;
+    in-out property <int> vibe-fps;
+    in-out property <float> vibe-energy;
     in-out property <bool> crossfade;
     in-out property <bool> updates;
     in-out property <bool> eq-on;
@@ -250,6 +253,68 @@ component MenuRow inherits Rectangle {
     }
     TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+component WaveSlider inherits Rectangle {
+    in property <string> title;
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum;
+    in property <int> step: 1;
+    in property <string> label;
+    out property <int> shown: touch.pressed ? touch.drag : root.value;
+    callback changed(int);
+    height: 68px;
+    Text {
+        x: 16px;
+        y: 0;
+        text: root.title;
+        color: T.fg;
+        font-size: 17px;
+    }
+    Text {
+        x: root.width - 16px - self.width;
+        y: 0;
+        text: root.label;
+        color: T.fg;
+        font-size: 17px;
+    }
+    touch := TouchArea {
+        x: 8px;
+        y: 22px;
+        height: 46px;
+        width: root.width - 16px;
+        property <length> track: self.width - 22px;
+        property <float> k: clamp((self.mouse-x - 11px) / self.track, 0, 1);
+        property <int> drag: root.minimum + round(self.k * (root.maximum - root.minimum) / root.step) * root.step;
+        property <length> fill: self.track * (root.shown - root.minimum) / (root.maximum - root.minimum);
+        Rectangle {
+            x: 11px;
+            width: touch.track;
+            height: 4px;
+            border-radius: 2px;
+            background: T.fg.with-alpha(0.10);
+        }
+        Rectangle {
+            x: 11px;
+            width: touch.fill;
+            height: 4px;
+            border-radius: 2px;
+            background: T.strong;
+        }
+        Rectangle {
+            x: touch.fill;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: T.strong;
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && self.drag != root.value {
+                root.changed(self.drag);
+            }
+        }
     }
 }
 
@@ -546,11 +611,45 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Движение волны";
-            text: "Фон «Моей волны» плавно переливается. Расходует больше заряда";
+            text: "Волна реагирует на музыку. Расходует больше заряда";
             kind: 1;
             on: Prof.wave-motion;
             clicked => {
                 Prof.wave-motion = !Prof.wave-motion;
+                Prof.changed();
+            }
+        }
+        if Prof.wave-motion: WaveSlider {
+            title: "Разрешение анимации";
+            minimum: 125;
+            maximum: 1000;
+            step: 25;
+            value: Prof.vibe-resolution;
+            label: round(self.shown * 100 / 325) + "%";
+            changed(v) => {
+                Prof.vibe-resolution = v;
+                Prof.changed();
+            }
+        }
+        if Prof.wave-motion: WaveSlider {
+            title: "Частота кадров";
+            minimum: 5;
+            maximum: 60;
+            value: Prof.vibe-fps;
+            label: self.shown + " FPS";
+            changed(v) => {
+                Prof.vibe-fps = v;
+                Prof.changed();
+            }
+        }
+        if Prof.wave-motion: WaveSlider {
+            title: "Энергия волны";
+            minimum: 5;
+            maximum: 20;
+            value: round(Prof.vibe-energy * 10);
+            label: floor(self.shown / 10) + "." + mod(self.shown, 10) + "×";
+            changed(v) => {
+                Prof.vibe-energy = v / 10;
                 Prof.changed();
             }
         }

@@ -265,12 +265,13 @@ component SettingItem inherits Rectangle {
     }
 }
 
-// Ползунок длины кроссфейда в целых секундах.
-component SecondsSlider inherits Rectangle {
+component SettingSlider inherits Rectangle {
     in property <int> value;
+    in property <string> display-value;
     in property <int> min-value: 1;
     in property <int> max-value: 10;
     callback changed(int);
+    callback released();
     height: 24px;
     property <length> track: root.width - 48px;
     property <float> k: (value - min-value) / (max-value - min-value);
@@ -313,6 +314,9 @@ component SecondsSlider inherits Rectangle {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                 root.pick(self.mouse-x);
             }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel {
+                root.released();
+            }
         }
         moved => {
             if self.pressed {
@@ -324,7 +328,7 @@ component SecondsSlider inherits Rectangle {
         x: track;
         width: 48px;
         height: 24px;
-        text: value + " " + T.t("с");
+        text: root.display-value;
         horizontal-alignment: right;
         vertical-alignment: center;
         font-size: 14px;
@@ -646,12 +650,57 @@ export component SettingsPage inherits Rectangle {
                     clicked => { App.setting("system-frame"); }
                 }
             }
-            SettingItem {
-                title: T.t("Движение волны");
-                desc: T.t("Пятно «Моей волны» откликается на музыку. Нагружает процессор");
-                toggle: true;
-                on: App.wave-motion;
-                clicked => { App.setting("wave-motion"); }
+            VerticalLayout {
+                spacing: 8px;
+                SettingItem {
+                    title: T.t("Движение волны");
+                    desc: T.t("Пятно «Моей волны» откликается на музыку. Нагружает процессор");
+                    toggle: true;
+                    on: App.wave-motion;
+                    clicked => { App.setting("wave-motion"); }
+                }
+                if App.wave-motion: VerticalLayout {
+                    spacing: 8px;
+                    Label {
+                        text: T.t("Разрешение анимации");
+                        font-size: 16px;
+                        color: Theme.controls-color-primary-text-enabled-variant;
+                    }
+                    SettingSlider {
+                        min-value: 5;
+                        max-value: 40;
+                        value: round(App.vibe-resolution / 25);
+                        display-value: App.vibe-resolution + " px";
+                        changed(v) => { App.vibe-resolution = v * 25; }
+                        released => { App.setting("vibe"); }
+                    }
+                    Label {
+                        text: T.t("Частота кадров");
+                        font-size: 16px;
+                        color: Theme.controls-color-primary-text-enabled-variant;
+                    }
+                    SettingSlider {
+                        min-value: 5;
+                        max-value: 60;
+                        value: App.vibe-fps;
+                        display-value: App.vibe-fps + " FPS";
+                        changed(v) => { App.vibe-fps = v; }
+                        released => { App.setting("vibe"); }
+                    }
+                    Label {
+                        text: T.t("Энергия волны");
+                        font-size: 16px;
+                        color: Theme.controls-color-primary-text-enabled-variant;
+                    }
+                    SettingSlider {
+                        min-value: 5;
+                        max-value: 20;
+                        value: round(App.vibe-energy * 10);
+                        display-value: floor(self.value / 10) + "." + mod(self.value, 10) + "×";
+                        changed(v) => { App.vibe-energy = v / 10; }
+                        released => { App.setting("vibe"); }
+                    }
+                }
             }
             SettingItem {
                 title: T.t("Логарифмическая громкость");
@@ -669,8 +718,9 @@ export component SettingsPage inherits Rectangle {
                     on: App.crossfade;
                     clicked => { App.setting("crossfade"); }
                 }
-                if App.crossfade: SecondsSlider {
+                if App.crossfade: SettingSlider {
                     value: App.crossfade-secs;
+                    display-value: self.value + " " + T.t("с");
                     changed(v) => { App.setting("crossfade:" + v); }
                 }
             }

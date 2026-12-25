@@ -15,6 +15,12 @@ exclude = ["android"]
 [workspace.dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "unstable-fontique-012", "unstable-winit-030"] }
 
+[features]
+renderer-software = []
+renderer-d3d = []
+# SVG и textlayout нужны для готового бинарного пакета Skia с D3D + Vulkan на Windows.
+renderer-vulkan = ["slint/renderer-skia-vulkan", "skia-safe/svg", "skia-safe/textlayout"]
+
 [dependencies]
 yamusic-core = { path = "crates/core", features = ["socks"] }
 yamusic-ui = { path = "crates/yamusic-ui" }

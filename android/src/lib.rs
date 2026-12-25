@@ -782,15 +782,17 @@ fn install_wave(ui: &App, wave: Rc<RefCell<Option<wave_gl::Wave>>>) {
                 let size = ui.window().size();
                 let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
                 let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
-                unsafe { w.draw(size.width, size.height, shift, motion) };
-                if motion == wave_gl::Motion::Moving && !redraw.running() {
+                let p = ui.global::<Prof>();
+                w.set_fps(p.get_vibe_fps());
+                unsafe { w.draw(size.width, size.height, shift, motion, p.get_vibe_resolution(), p.get_vibe_energy()) };
+                if let Some(delay) = w.next_redraw() {
                     let weak = weak.clone();
-                    redraw.start(slint::TimerMode::Repeated, wave_gl::FRAME, move || {
+                    redraw.start(slint::TimerMode::SingleShot, delay, move || {
                         if let Some(ui) = weak.upgrade() {
                             ui.window().request_redraw();
                         }
                     });
-                } else if motion == wave_gl::Motion::Still {
+                } else {
                     redraw.stop();
                 }
             }

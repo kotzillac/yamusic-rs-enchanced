@@ -1,121 +1,101 @@
-/* Mobile, opaque, three-layer variant of vibeAnimation.js.
-   The scene is square and centred above the Android playback controls. */
 precision highp float;
 
+varying highp vec2 v_uv;
+
 uniform vec2 vScreenSize;
-uniform float vTime;
-uniform float vScale;
 uniform float vSceneOffsetY;
+uniform float vScale;
+uniform vec3 vColorBackground;
 uniform vec3 vColor[6];
-uniform vec3 vRotation[3];
+uniform vec4 vBlobParams[3];
 uniform float vAudio[3];
 uniform float vReact[3];
+uniform sampler2D vNoiseCache;
+uniform sampler2D vSparkLut;
 
-vec4 permute(vec4 x) {
-    return mod((34.0 * x + 1.0) * x, 289.0);
+#define INV_TWO_EFFECT_PI 0.15915963712
+#define CIRCLE_WIDTH_BASE 0.8
+#define CIRCLE_WIDTH_STEP 0.2
+#define SPARK_STRENGTH_BASE 1.0
+#define SPARK_STRENGTH_STEP 0.3
+#define CIRCLE_RADIUS_BASE 0.95
+#define CIRCLE_RADIUS_STEP 0.15
+
+float shapeSpark(float rawSpark) {
+    float spark2 = rawSpark * rawSpark;
+    float spark4 = spark2 * spark2;
+    float spark8 = spark4 * spark4;
+    float spark = rawSpark * 0.2 + spark8 * spark2;
+    float gateInput = clamp(0.3 / max(spark, 0.00001), 0.0, 1.0);
+    float gate = gateInput * gateInput * (3.0 - 2.0 * gateInput);
+    return spark * gate;
 }
 
-// Four corners of the simplex, with gradients on an octahedron.
-float simplex(vec3 p) {
-    const float skew = 0.3333333;
-    const float unskew = 0.1666667;
-    vec3 cell = floor(p + dot(p, vec3(skew)));
-    vec3 a = p - cell + dot(cell, vec3(unskew));
-    vec3 order = step(a.yzx, a);
-    vec3 first = min(order, 1.0 - order.zxy);
-    vec3 second = max(order, 1.0 - order.zxy);
-    vec3 b = a - first + unskew;
-    vec3 c = a - second + 2.0 * unskew;
-    vec3 d = a - 1.0 + 3.0 * unskew;
-
-    cell = mod(cell, 289.0);
-    vec4 hash = permute(cell.z + vec4(0.0, first.z, second.z, 1.0));
-    hash = permute(hash + cell.y + vec4(0.0, first.y, second.y, 1.0));
-    hash = permute(hash + cell.x + vec4(0.0, first.x, second.x, 1.0));
-    const float stepSize = 1.0 / 7.0;
-    vec4 index = hash - 49.0 * floor(hash * stepSize * stepSize);
-    vec4 column = floor(index * stepSize);
-    vec4 row = floor(index - column * 7.0);
-    vec4 x = column * (2.0 * stepSize) + (0.5 * stepSize - 1.0);
-    vec4 y = row * (2.0 * stepSize) + (0.5 * stepSize - 1.0);
-    vec4 z = 1.0 - abs(x) - abs(y);
-    vec4 fold = step(z, vec4(0.0));
-    x -= fold * (floor(x) * 2.0 + 1.0);
-    y -= fold * (floor(y) * 2.0 + 1.0);
-
-    vec4 norm = 1.79284291400159 - 0.85373472095314 * (x*x + y*y + z*z);
-    vec4 dots = x * vec4(a.x, b.x, c.x, d.x)
-              + y * vec4(a.y, b.y, c.y, d.y)
-              + z * vec4(a.z, b.z, c.z, d.z);
-    vec4 weight = max(0.6 - vec4(dot(a,a), dot(b,b), dot(c,c), dot(d,d)), 0.0);
-    weight *= weight;
-    return 42.0 * dot(weight * weight, dots * norm);
+vec2 getEffectUv() {
+    float invMinScreenScale = 1.0 / (min(vScreenSize.x, vScreenSize.y) * vScale);
+    return ((v_uv - vec2(0.5, 0.5 - vSceneOffsetY)) * 2.0) * vScreenSize * invMinScreenScale;
 }
 
-float triangle(float x) {
-    return abs(fract(x) - 0.5);
-}
+vec4 makeBlobFromCachedNoise(
+    vec2 uv,
+    float baseLen,
+    float layerNoise,
+    float blob,
+    vec3 color1,
+    vec3 color2,
+    float width,
+    float baseReaction,
+    float likeReaction,
+    float audioStrength,
+    vec4 blobParams
+) {
+    float outerRadius = blob + width * 0.5
+        + baseReaction * (1.0 + max(likeReaction, audioStrength * 0.6) * 50.0 * baseReaction);
 
-float rays(vec3 p) {
-    float weight = 0.4;
-    float value = 0.1;
-    vec3 base = p;
-    for (int i = 0; i < 5; ++i) {
-        vec3 q = base * 0.01;
-        vec3 delta = vec3(triangle(q.z + triangle(q.y * 20.0)),
-                          triangle(q.z + triangle(q.x)),
-                          triangle(q.y + triangle(q.x)));
-        p = (p + (delta + vTime * 0.1 * 0.1)) * 1.6;
-        base *= 4.0;
-        weight *= 0.9;
-        value += triangle(p.z + triangle(0.6 * p.x + 0.1 * triangle(p.y))) / weight;
+    if (baseLen >= outerRadius) {
+        return vec4(0.0);
     }
-    return smoothstep(0.0, 8.0, value + sin(value + sin(weight) * 2.8) * 2.2);
-}
 
-vec2 rotate(vec2 p, float angle) {
-    float s = sin(angle);
-    float c = cos(angle);
-    return vec2(p.x * c - p.y * s, p.x * s + p.y * c);
-}
+    vec2 localUv = uv * (1.0 - likeReaction * 0.5) + blobParams.xy;
+    float localLen = length(localUv);
+    float distanceToNoise = abs(localLen - layerNoise);
 
-float spark(vec2 p) {
-    const float pi = 3.1415;
-    float angle = atan(p.y, p.x) / pi * 0.5;
-    vec2 opposite = rotate(p, pi);
-    float other = atan(opposite.y, opposite.x) / pi * 0.5;
-    float seam = smoothstep(0.9, 1.0, sin((other + 0.5) * pi));
-    float value = mix(rays(vec3(angle, 0.0, 0.0)), rays(vec3(other, 0.0, other)), seam);
-    value = 0.2 * value + pow(value, 10.0);
-    return smoothstep(0.0, max(value, 0.00001), 0.3) * value;
+    float innerEdge = layerNoise + 0.1 + blobParams.z;
+    float alpha = 1.0 - smoothstep(layerNoise, innerEdge, localLen);
+    float outerMask = 1.0 - smoothstep(0.5, outerRadius, baseLen);
+    alpha *= outerMask;
+
+    float strength = max(likeReaction, audioStrength);
+    float intensity = 0.15 * (1.0 + 1.5 * blobParams.w) + 0.3 * strength;
+    float glow = intensity / (1.0 + 11.0 * distanceToNoise);
+
+    vec3 color = clamp(mix(color1, color2, localUv.y * 2.0) + glow, 0.0, 1.0);
+    color += 0.6 * likeReaction * (1.0 - smoothstep(0.2, outerRadius * 0.8, baseLen));
+    return vec4(color, alpha);
 }
 
 void main() {
-    vec2 uv = gl_FragCoord.xy / vScreenSize - vec2(0.5, 0.5 - vSceneOffsetY);
-    uv *= 2.0 * vScreenSize / vScreenSize.x / vScale;
-    float distanceToCenter = length(uv);
-    float edge = spark(uv * 2.0);
-    float noise = simplex(vec3(uv * 1.2, vTime * 0.5)) * 0.3;
-    vec3 color = vec3(0.0);
-    for (int i = 0; i < 3; ++i) {
+    vec2 uv = getEffectUv();
+    float baseLen = length(uv);
+    float angleIndex = atan(uv.y, uv.x) * INV_TWO_EFFECT_PI;
+    float sparkTextureX = fract(angleIndex + 0.5);
+
+    vec4 cachedNoise = texture2D(vNoiseCache, v_uv);
+    float sharedNoise = cachedNoise.r * 2.0 - 1.0;
+    float spark = shapeSpark(texture2D(vSparkLut, vec2(sparkTextureX, 0.5)).r);
+
+    vec3 color = vColorBackground;
+    for (int i = 0; i < VIBE_LAYERS; ++i) {
         float layer = float(i);
-        float offset = 1.57 * layer;
-        float base = (1.0 - 0.3 * layer) * edge;
-        float reaction = max(vReact[i], 0.6 * vAudio[i]);
-        float outer = 0.95 - 0.15 * layer + noise + (0.8 - 0.2 * layer) * 0.5
-                    + base * (1.0 + reaction * 50.0 * base);
-        vec2 p = uv * (1.0 - 0.5 * vReact[i]) + rotate(vRotation[i].xy, vTime * vRotation[i].z);
-        float radius = simplex(vec3(p * 1.2 + offset, vTime * 0.5 + offset)) * 0.5 + 0.5;
-        float dist = length(p);
-        // smoothstep with decreasing edges is undefined on GLES.
-        float alpha = 1.0 - smoothstep(radius, radius + 0.1 + (sin(vTime + offset) + 1.0), dist);
-        alpha *= 1.0 - smoothstep(0.5, outer, distanceToCenter);
-        float strength = 0.15 * (1.0 - 0.75 * sin(vTime * 2.0 + offset * 0.5))
-                       + 0.3 * max(vReact[i], vAudio[i]);
-        float light = strength / (1.0 + 11.0 * abs(dist - radius));
-        vec3 gradient = mix(vColor[i], vColor[i + 3], p.y * 2.0);
-        float flash = 0.6 * vReact[i] * (1.0 - smoothstep(0.2, outer * 0.8, distanceToCenter));
-        color = mix(color, clamp(gradient + light, 0.0, 1.0) + flash, alpha);
+        vec4 blobColor = makeBlobFromCachedNoise(
+            uv, baseLen, cachedNoise[i + 1],
+            CIRCLE_RADIUS_BASE - CIRCLE_RADIUS_STEP * layer + 0.3 * sharedNoise,
+            vColor[i], vColor[i + 3],
+            CIRCLE_WIDTH_BASE - CIRCLE_WIDTH_STEP * layer,
+            (SPARK_STRENGTH_BASE - SPARK_STRENGTH_STEP * layer) * spark,
+            vReact[i], vAudio[i], vBlobParams[i]
+        );
+        color = mix(color, blobColor.rgb, blobColor.a);
     }
     gl_FragColor = vec4(color, 1.0);
 }

@@ -1,12 +1,9 @@
-//! «Моя волна» из vibeAnimation.js. Общий с Android воркер считает параметры,
+//! «Моя волна» из vibeAnimationNew.js. Общий с Android воркер считает параметры,
 //! здесь программный рендерер Slint воспроизводит прозрачный вариант GLSL.
 //! Пока страница видна, тикер работает и на паузе с пониженной скоростью.
 //!
-//! Чем отличается счёт. Холст считается в половину стороны: пятно размытое, а браузер и так
-//! растягивает холст 650 px на 250% ширины блока. Шум плавный и берётся с сетки в 8 пикселей
-//! холста (оригинал в режиме ShaderV3 тоже считает его с половинной текстуры), искра, которая
-//! зависит лишь от угла, — из таблицы по углу. Тест `half_canvas_looks_like_full` сравнивает
-//! такой кадр с полным холстом, сверенным с GLSL оригинала (расхождение там до 4 из 255).
+//! Как в воркере, сначала строим текстуры шума RGBA8 в половинном разрешении и
+//! искр 512×1, затем читаем их с линейной фильтрацией в проходе наложения кругов.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,29 +12,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use yamusic_core::audio::output::TAP;
+use yamusic_core::audio::vibe::ticker::Ticker;
 pub use yamusic_core::audio::vibe::Palette;
 use yamusic_core::audio::vibe::{Listener, State, Uniforms};
 
 /// Сторона холста: `desktopSizePx` оригинала. Браузер растягивает его на 250% ширины блока.
+#[cfg(test)]
 const SIZE: usize = 650;
-/// Сторона холста, которую считает процессор: вчетверо меньше пикселей.
-pub const RES: usize = SIZE / 2;
 /// `desktopScale`: во сколько раз сцена меньше холста.
 const SCALE: f32 = 0.35;
-/// Частота тикера воркера.
-const FPS: u64 = 25;
 /// `.VibeWidgetAnimation_root_visible { opacity: .8 }`.
 const OPACITY: f32 = 0.8;
 /// `transition: opacity 1s ease-in-out`.
 const FADE_MS: f32 = 1000.0;
-/// Шаг сетки шума в пикселях полного холста.
-const GRID_PX: usize = 8;
 /// Пиксели прозрачнее 3/255 не рисуются: на любом фоне они меняют цвет не больше чем на 2/255,
 /// а без бледных кончиков лучей прямоугольник кадра, который окно перерисовывает, на треть меньше.
 const MIN_ALPHA: u8 = 3;
-/// Отсчётов искры на оборот и долей между ними в таблице углов.
-const LUT: usize = 2048;
-const LUT_SUB: usize = 32;
+/// Периодическая текстура искр воркера. Угол пикселя хранится с 7 битами дробной части.
+const LUT: usize = 512;
+const LUT_SUB: usize = 128;
 
 const CIRCLE_WIDTH_BASE: f32 = 0.8;
 const CIRCLE_WIDTH_STEP: f32 = 0.2;
@@ -45,13 +38,11 @@ const SPARK_STRENGTH_BASE: f32 = 1.0;
 const SPARK_STRENGTH_STEP: f32 = 0.3;
 const CIRCLE_RADIUS_BASE: f32 = 0.95;
 const CIRCLE_RADIUS_STEP: f32 = 0.15;
-const CIRCLE_OFFSET_BASE: f32 = 0.0;
 const CIRCLE_OFFSET_STEP: f32 = 1.57;
-/// Пи шейдера: в оригинале именно 3.1415, от этого зависит шов искр.
+/// Константы шейдера: от округления зависит расположение шва.
 #[allow(clippy::approx_constant)]
 const PI_GL: f32 = 3.1415;
-/// `rotation` из состояния воркера: смещение шума каждого круга и скорость его вращения.
-const ROTATION: [[f32; 3]; 3] = [[-0.3, 0.3, 0.2], [-0.3, -0.3, -0.2], [-0.3, -0.3, 0.2]];
+const INV_TWO_EFFECT_PI: f32 = 0.159_159_63;
 
 // ---------- шейдер ----------
 
@@ -70,7 +61,7 @@ fn permute(x: f32) -> f32 {
     mod289((x * 34.0 + 1.0) * x)
 }
 
-/// `smoothstep` GLSL. Края могут идти в обратном порядке — шейдер этим пользуется.
+/// `smoothstep` GLSL.
 #[inline]
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -134,8 +125,7 @@ fn tri_noise(mut p: [f32; 3], time: f32) -> f32 {
     let mut z = 0.4f32;
     let mut rz = 0.1f32;
     let mut bp = p;
-    // `vTime * .1 * spd` при spd = 0.1.
-    let shift = time * 0.1 * 0.1;
+    let shift = time * 0.01;
     for _ in 0..5 {
         let q = [bp[0] * 0.01, bp[1] * 0.01, bp[2] * 0.01];
         let dg = [tri(q[2] + tri(q[1] * 20.0)), tri(q[2] + tri(q[0])), tri(q[1] + tri(q[0]))];
@@ -152,21 +142,23 @@ fn tri_noise(mut p: [f32; 3], time: f32) -> f32 {
     smoothstep(0.0, 8.0, rz + (rz + z.sin() * 2.8).sin() * 2.2)
 }
 
-/// Искра в направлении `angle`: зависит только от угла и времени.
-fn spark(angle: f32, time: f32) -> f32 {
-    let idx = (angle / PI_GL) / 2.0;
-    // Тот же шум, повёрнутый на 3.1415: у шва угла первый шум рвётся, второй нет.
-    let (s, c) = PI_GL.sin_cos();
-    let (x, y) = (angle.cos(), angle.sin());
-    let pa1 = (x * s + y * c).atan2(x * c - y * s);
-    let idx1 = (pa1 / PI_GL) / 2.0;
-    let idx21 = (pa1 / PI_GL + 1.0) / 2.0 * PI_GL;
-    let mut v = tri_noise([idx, 0.0, 0.0], time);
-    let seam = smoothstep(0.9, 1.0, idx21.sin());
-    if seam > 0.0 {
-        v += (tri_noise([idx1, 0.0, idx1], time) - v) * seam;
+/// Искра до квантования и фильтрации в текстуре `vSparkLut`.
+fn raw_spark(idx: f32, time: f32) -> f32 {
+    let mut shifted = idx * (2.0 * PI_GL) + PI_GL;
+    if shifted > std::f32::consts::PI {
+        shifted -= std::f32::consts::TAU;
     }
-    v = v * 0.2 + v.powi(10);
+    let mut v = tri_noise([idx, 0.0, 0.0], time);
+    let seam = smoothstep(0.9, 1.0, ((shifted + PI_GL) * 0.5).sin());
+    if seam > 0.0 {
+        let other = shifted * INV_TWO_EFFECT_PI;
+        v += (tri_noise([other, 0.0, other], time) - v) * seam;
+    }
+    v
+}
+
+fn shape_spark(raw: f32) -> f32 {
+    let v = raw * 0.2 + raw.powi(10);
     smoothstep(0.0, v.max(1e-5), 0.3) * v
 }
 
@@ -193,25 +185,26 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 
 /// Таблицы, которые не меняются от кадра к кадру, и рабочие буферы.
 struct Renderer {
-    /// Сторона холста в пикселях счёта и шаг сетки шума в них же.
     res: usize,
-    grid: usize,
     /// Координата сцены по центру пикселя: по x слева направо, по y снизу вверх.
     axis: Vec<f32>,
     /// Место пикселя в таблице искры: отсчёт × `LUT_SUB` + доля.
     angle: Vec<u16>,
-    lut: Vec<f32>,
-    grid_n: usize,
-    /// Общий шум и шум трёх кругов в узлах сетки. NaN — узел в этом кадре ещё не считали.
-    grids: [Vec<f32>; 4],
+    lut: [f32; LUT + 1],
+    /// Центры текселей и координаты билинейной выборки для каждой оси.
+    noise_axis: Vec<f32>,
+    samples: Vec<(usize, usize, f32)>,
+    /// RGBA8: общий шум и три круга. Считаем только тексели, попавшие в видимую область.
+    noise_cache: Vec<Option<[u8; 4]>>,
     /// Холст целиком и прямоугольник, закрашенный прошлым кадром: чистить нужно только его.
     canvas: Vec<Rgba8Pixel>,
     painted: [usize; 4],
 }
 
-/// Кадр: закрашенный прямоугольник холста (x, y, ширина, высота в пикселях [`RES`]) и его
+/// Кадр: закрашенный прямоугольник холста (x, y, ширина, высота в пикселях) и его
 /// пиксели с умноженной альфой.
 pub struct Frame {
+    pub side: usize,
     pub rect: [usize; 4],
     pub pixels: SharedPixelBuffer<Rgba8Pixel>,
 }
@@ -225,40 +218,41 @@ struct Layer {
     like: f32,
     react_k: f32,
     strength_base: f32,
-    offset: f32,
     scale: f32,
     shift: [f32; 2],
-    sin_t: f32,
+    softness: f32,
     c1: [f32; 3],
     dc: [f32; 3],
 }
 
 impl Renderer {
     fn new(res: usize) -> Renderer {
-        Renderer::with_grid(res, (GRID_PX * res / SIZE).max(1))
-    }
-
-    fn with_grid(res: usize, grid: usize) -> Renderer {
         let axis: Vec<f32> = (0..res).map(|i| ((i as f32 + 0.5) / res as f32 * 2.0 - 1.0) / SCALE).collect();
         let mut angle = vec![0u16; res * res];
-        let span = (LUT * LUT_SUB) as f64;
         for row in 0..res {
-            let y = axis[res - 1 - row] as f64;
+            let y = axis[res - 1 - row];
             for col in 0..res {
-                let a = y.atan2(axis[col] as f64);
-                let pos = ((a + std::f64::consts::PI) / std::f64::consts::TAU * span).round();
-                angle[row * res + col] = (pos as usize % (LUT * LUT_SUB)) as u16;
+                let x = fract(y.atan2(axis[col]) * INV_TWO_EFFECT_PI + 0.5);
+                // Тексели лежат в центрах интервалов. REPEAT соединяет последний и первый.
+                let pos = ((x * LUT as f32 - 0.5) * LUT_SUB as f32).round();
+                angle[row * res + col] = (pos as i32).rem_euclid((LUT * LUT_SUB) as i32) as u16;
             }
         }
-        let grid_n = (res - 1) / grid + 2;
+        let side = res.div_ceil(2);
+        let noise_axis = (0..side).map(|i| ((i as f32 + 0.5) / side as f32 * 2.0 - 1.0) / SCALE).collect();
+        let samples = (0..res).map(|i| {
+            let pos = ((i as f32 + 0.5) * side as f32 / res as f32 - 0.5).clamp(0.0, (side - 1) as f32);
+            let lo = pos as usize;
+            (lo, (lo + 1).min(side - 1), fract(pos))
+        }).collect();
         Renderer {
             res,
-            grid,
             axis,
             angle,
-            lut: vec![0.0; LUT + 1],
-            grid_n,
-            grids: std::array::from_fn(|_| vec![f32::NAN; grid_n * grid_n]),
+            lut: [0.0; LUT + 1],
+            noise_axis,
+            samples,
+            noise_cache: vec![None; side * side],
             canvas: vec![Rgba8Pixel { r: 0, g: 0, b: 0, a: 0 }; res * res],
             painted: [0; 4],
         }
@@ -270,7 +264,7 @@ impl Renderer {
     fn frame(&mut self, u: &Uniforms, circles: usize, opacity: f32, crop: [usize; 4]) -> Frame {
         let [x0, y0, x1, y1] = self.render(u, circles, opacity, crop);
         if x1 <= x0 || y1 <= y0 {
-            return Frame { rect: [0, 0, 1, 1], pixels: SharedPixelBuffer::new(1, 1) };
+            return Frame { side: self.res, rect: [0, 0, 1, 1], pixels: SharedPixelBuffer::new(1, 1) };
         }
         let res = self.res;
         let (x0, y0) = (x0.saturating_sub(2), y0.saturating_sub(2));
@@ -281,36 +275,41 @@ impl Renderer {
             let at = (y0 + row) * res + x0;
             line.copy_from_slice(&self.canvas[at..at + w]);
         }
-        Frame { rect: [x0, y0, w, h], pixels }
+        Frame { side: res, rect: [x0, y0, w, h], pixels }
     }
 
-    /// Шум круга `which` (0 — общий) в точке пикселя, билинейно по узлам сетки.
-    #[inline]
-    fn noise(&mut self, which: usize, col: usize, row: usize, layer: &Layer, time: f32) -> f32 {
-        let (grid, res) = (self.grid, self.res);
-        let (gx, gy) = (col / grid, row / grid);
-        let (tx, ty) = ((col % grid) as f32 / grid as f32, (row % grid) as f32 / grid as f32);
-        let mut v = [0f32; 4];
-        for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-            let at = (gy + dy) * self.grid_n + gx + dx;
-            let mut n = self.grids[which][at];
-            if n.is_nan() {
-                // Узел стоит на центре своего пикселя; за краем холста координата продолжается.
-                let node = |i: usize| (((i * grid) as f32 + 0.5) / res as f32 * 2.0 - 1.0) / SCALE;
-                let (ux, uy) = (node(gx + dx), -node(gy + dy));
-                n = if which == 0 {
-                    snoise3([ux * 1.2, uy * 1.2, time * 0.5])
-                } else {
-                    let (lx, ly) = (ux * layer.scale + layer.shift[0], uy * layer.scale + layer.shift[1]);
-                    snoise3([lx * 1.2 + layer.offset, ly * 1.2 + layer.offset, time * 0.5 + layer.offset]) * 0.5 + 0.5
-                };
-                self.grids[which][at] = n;
-            }
-            v[k] = n;
+    /// В первом проходе шейдера все четыре канала хранятся в одной текстуре.
+    fn noise_texel(&mut self, x: usize, y: usize, layers: &[Layer], time: f32) -> [u8; 4] {
+        let at = y * self.noise_axis.len() + x;
+        if let Some(texel) = self.noise_cache[at] {
+            return texel;
         }
-        let top = v[0] + (v[1] - v[0]) * tx;
-        let bottom = v[2] + (v[3] - v[2]) * tx;
-        top + (bottom - top) * ty
+        let (ux, uy) = (self.noise_axis[x], self.noise_axis[y]);
+        let encode = |n: f32| ((n * 0.5 + 0.5) * 255.0).round() as u8;
+        let mut texel = [128; 4];
+        texel[0] = encode(snoise3([ux * 1.2, uy * 1.2, time * 0.5]));
+        for (i, l) in layers.iter().enumerate() {
+            let offset = CIRCLE_OFFSET_STEP * i as f32;
+            let lx = ux * l.scale + l.shift[0];
+            let ly = uy * l.scale + l.shift[1];
+            texel[i + 1] = encode(snoise3([lx * 1.2 + offset, ly * 1.2 + offset, time * 0.5 + offset]));
+        }
+        self.noise_cache[at] = Some(texel);
+        texel
+    }
+
+    fn noise(&mut self, col: usize, row: usize, layers: &[Layer], time: f32) -> [f32; 4] {
+        let (x0, x1, tx) = self.samples[col];
+        let (y0, y1, ty) = self.samples[self.res - 1 - row];
+        let a = self.noise_texel(x0, y0, layers, time);
+        let b = self.noise_texel(x1, y0, layers, time);
+        let c = self.noise_texel(x0, y1, layers, time);
+        let d = self.noise_texel(x1, y1, layers, time);
+        std::array::from_fn(|ch| {
+            let top = a[ch] as f32 + (b[ch] as f32 - a[ch] as f32) * tx;
+            let bottom = c[ch] as f32 + (d[ch] as f32 - c[ch] as f32) * tx;
+            (top + (bottom - top) * ty) / 255.0
+        })
     }
 
     /// Нарисовать кадр на холсте (`res`×`res`, альфа уже умножена). Вне `crop`
@@ -325,21 +324,18 @@ impl Renderer {
         let mut painted = [res, res, 0, 0];
         let time = u.time;
         for (k, v) in self.lut.iter_mut().take(LUT).enumerate() {
-            let a = -std::f32::consts::PI + std::f32::consts::TAU * k as f32 / LUT as f32;
-            *v = spark(a, time);
+            let idx = (k as f32 + 0.5) / LUT as f32 - 0.5;
+            *v = (raw_spark(idx, time) * 255.0).round() / 255.0;
         }
         self.lut[LUT] = self.lut[0];
-        for g in &mut self.grids {
-            g.fill(f32::NAN);
-        }
+        self.noise_cache.fill(None);
 
         let mut layers = [Layer::default(); 3];
         for (i, l) in layers.iter_mut().enumerate() {
             let fi = i as f32;
             let like = u.react[i];
             let audio = u.audio[i];
-            let offset = CIRCLE_OFFSET_BASE + CIRCLE_OFFSET_STEP * fi;
-            let (s, c) = (time * ROTATION[i][2]).sin_cos();
+            let [dx, dy, softness, pulse] = u.blobs[i];
             let strength = like.max(audio);
             *l = Layer {
                 radius: CIRCLE_RADIUS_BASE - CIRCLE_RADIUS_STEP * fi,
@@ -347,11 +343,10 @@ impl Renderer {
                 spark_k: SPARK_STRENGTH_BASE - SPARK_STRENGTH_STEP * fi,
                 like,
                 react_k: like.max(audio * 0.6) * 50.0,
-                strength_base: 0.15 * (1.0 + 1.5 * (-(time * 2.0 + offset * 0.5).sin() * 0.5)) + 0.3 * strength,
-                offset,
+                strength_base: 0.15 * (1.0 + 1.5 * pulse) + 0.3 * strength,
                 scale: 1.0 - like * 0.5,
-                shift: [ROTATION[i][0] * c - ROTATION[i][1] * s, ROTATION[i][0] * s + ROTATION[i][1] * c],
-                sin_t: (time + offset).sin(),
+                shift: [dx, dy],
+                softness,
                 c1: u.colors[i],
                 dc: [u.colors[i + 3][0] - u.colors[i][0], u.colors[i + 3][1] - u.colors[i][1], u.colors[i + 3][2] - u.colors[i][2]],
             };
@@ -366,7 +361,7 @@ impl Renderer {
                 let len = (ux * ux + uy * uy).sqrt();
                 let pos = self.angle[row * res + col] as usize;
                 let (k, f) = (pos / LUT_SUB, (pos % LUT_SUB) as f32 / LUT_SUB as f32);
-                let spark = self.lut[k] + (self.lut[k + 1] - self.lut[k]) * f;
+                let spark = shape_spark(self.lut[k] + (self.lut[k + 1] - self.lut[k]) * f);
 
                 // Край круга без общего шума: шум добавит не больше 0,3.
                 let mut edge = [0f32; 3];
@@ -380,7 +375,8 @@ impl Renderer {
                 if len >= reach + 0.3 {
                     continue;
                 }
-                let n0 = self.noise(0, col, row, &layers[0], time);
+                let noise = self.noise(col, row, &layers[..circles], time);
+                let n0 = noise[0] * 2.0 - 1.0;
 
                 let mut rgb = [0f32; 3];
                 let mut alpha = 0f32;
@@ -392,9 +388,9 @@ impl Renderer {
                     }
                     let (lx, ly) = (ux * l.scale + l.shift[0], uy * l.scale + l.shift[1]);
                     let llen = (lx * lx + ly * ly).sqrt();
-                    let r0 = self.noise(i + 1, col, row, &l, time);
-                    let v0 = smoothstep(r0 + 0.1 + (l.sin_t + 1.0), r0, llen);
-                    let a = v0 * smoothstep(outer, 0.5, len);
+                    let r0 = noise[i + 1];
+                    let v0 = 1.0 - smoothstep(r0, r0 + 0.1 + l.softness, llen);
+                    let a = v0 * (1.0 - smoothstep(0.5, outer, len));
                     if a <= 0.0 {
                         continue;
                     }
@@ -429,6 +425,22 @@ impl Renderer {
 
 // ---------- поток анимации ----------
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct Settings {
+    pub refresh: Duration,
+    pub fps: u32,
+    pub resolution: usize,
+    pub energy: f32,
+}
+
+/// Запас в два пикселя нужен для билинейной фильтрации у границ окна.
+fn crop_pixels([x0, y0, x1, y1]: [f32; 4], resolution: usize) -> [usize; 4] {
+    let side = resolution as f32;
+    let lo = |v: f32| (v * side - 2.0).clamp(0.0, side) as usize;
+    let hi = |v: f32| (v * side + 2.0).clamp(0.0, side).ceil() as usize;
+    [lo(x0), lo(y0), hi(x1), hi(y1)]
+}
+
 pub enum Msg {
     /// Страница волны показана или скрыта. При показе пятно проявляется заново за секунду.
     Mount(bool),
@@ -437,15 +449,16 @@ pub enum Msg {
     Playing(bool),
     Like,
     Palette(Palette),
-    /// Видимая часть холста в пикселях [`RES`]: x0, y0, x1, y1.
-    Crop([usize; 4]),
+    Settings(Settings),
+    /// Видимая часть холста в долях стороны: x0, y0, x1, y1.
+    Crop([f32; 4]),
 }
 
 /// Что поток анимации сообщает интерфейсу.
 pub enum Event {
     Frame(Frame),
     /// Кадры не успевают даже с двумя кругами: дальше показывать неподвижную картинку.
-    Fallback,
+    Fallback(Settings),
 }
 
 #[derive(Clone)]
@@ -456,11 +469,14 @@ pub struct Vibe {
 }
 
 impl Vibe {
-    pub fn spawn(emit: impl Fn(Event) + Send + 'static) -> Vibe {
+    pub fn spawn(settings: Settings, emit: impl Fn(Event) + Send + 'static) -> Vibe {
         let (tx, rx) = channel();
         let busy = Arc::new(AtomicBool::new(false));
         let flag = busy.clone();
-        std::thread::Builder::new().name("vibe".into()).spawn(move || run(rx, flag, emit)).expect("vibe thread");
+        std::thread::Builder::new()
+            .name("vibe".into())
+            .spawn(move || run(rx, flag, settings, emit))
+            .expect("vibe thread");
         Vibe { tx, busy }
     }
 
@@ -474,20 +490,19 @@ impl Vibe {
     }
 }
 
-fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
+fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, mut settings: Settings, emit: impl Fn(Event)) {
     let mut state = State::default();
     let mut renderer: Option<Renderer> = None;
     let (mut mounted, mut visible, mut playing) = (false, true, false);
     let mut palette: Option<Palette> = None;
-    let mut crop = [0, 0, RES, RES];
+    let mut crop = [0.0, 0.0, 1.0, 1.0];
     let mut circles = 3;
     let mut fallback = false;
-    let frame = Duration::from_millis(1000 / FPS);
+    let mut ticker = Ticker::new(settings.fps.into());
     // Часы воркера в миллисекундах: по ним идут отложенные шаги лайка.
     let clock = Instant::now();
     let ms = |t: Instant| t.duration_since(clock).as_secs_f64() * 1000.0;
-    let mut last = clock;
-    let mut next = clock;
+    let mut started = clock;
     let mut shown_at = clock;
     let mut listener = Listener::new(clock);
     // Замер скорости, как у оригинала: среднее за 10 секунд, три плохих замера подряд.
@@ -498,6 +513,7 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
         // Звук нужен анализатору, только пока пятно играет на экране.
         TAP.listen(active && playing);
         let msg = if active {
+            let next = started + ticker.next_frame(settings.refresh);
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -513,8 +529,8 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
             let now = Instant::now();
             if !active {
                 // Пока кадры стояли, время воркера не шло: тикер начинает с этого момента.
-                last = now;
-                next = now;
+                started = now;
+                ticker = Ticker::new(settings.fps.into());
             }
             match msg {
                 Msg::Mount(on) => {
@@ -534,7 +550,7 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
                         fallback = false;
                     }
                     if !on {
-                        // Таблицы и холст — около 1 МБ: без страницы волны они не нужны.
+                        // Таблицы и холст без страницы волны не нужны.
                         renderer = None;
                     }
                     mounted = on;
@@ -554,37 +570,52 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
                     state.apply(p);
                 }
                 Msg::Crop(c) => crop = c,
+                Msg::Settings(s) => {
+                    if settings.fps != s.fps {
+                        started = now;
+                        ticker = Ticker::new(s.fps.into());
+                    }
+                    if settings.fps != s.fps || settings.resolution != s.resolution {
+                        (spent, frames, slow) = (Duration::ZERO, 0, 0);
+                    }
+                    if settings.resolution != s.resolution {
+                        renderer = None;
+                        circles = 3;
+                    }
+                    settings = s;
+                    fallback = false;
+                }
             }
             continue;
         }
 
         let now = Instant::now();
-        let dt = now.duration_since(last).as_secs_f64() * 1000.0;
-        last = now;
-        next += frame;
-        if next < now {
-            next = now + frame;
-        }
+        let elapsed = now.duration_since(started).as_secs_f64();
+        let period = settings.refresh.as_secs_f64();
+        let display_ms = (elapsed / period).floor() * period * 1000.0;
+        let Some(dt) = ticker.tick(display_ms) else { continue };
         // Страница оригинала шлёт воркеру уровни звука, только пока трек играет.
         if playing {
-            state.freq = Some(listener.bands(now));
+            state.listen(&mut listener, now);
         }
         state.fire_timers(ms(now));
-        state.update(dt);
+        state.update_with_energy(dt, settings.energy.into());
         if busy.swap(true, Ordering::AcqRel) {
             continue;
         }
         let fade = (now.duration_since(shown_at).as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
         let opacity = OPACITY * cubic_bezier(0.42, 0.0, 0.58, 1.0, fade);
-        let frame = renderer.get_or_insert_with(|| Renderer::new(RES)).frame(&state.uniforms(), circles, opacity, crop);
+        let canvas = renderer.get_or_insert_with(|| Renderer::new(settings.resolution));
+        let frame = canvas.frame(&state.uniforms(), circles, opacity, crop_pixels(crop, canvas.res));
         emit(Event::Frame(frame));
         spent += now.elapsed();
         frames += 1;
-        if frames >= 250 {
+        if frames >= settings.fps * 10 {
             let per_frame = spent / frames;
             (spent, frames) = (Duration::ZERO, 0);
-            // Меньше 20 кадров в секунду — кадр считается дольше 50 мс.
-            if per_frame > Duration::from_millis(50) {
+            // На низкой частоте даём рендереру весь интервал между кадрами.
+            let budget = Duration::from_secs_f64(1.0 / settings.fps.min(20) as f64);
+            if per_frame > budget {
                 slow += 1;
             } else {
                 slow = 0;
@@ -596,7 +627,7 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
                 } else {
                     fallback = true;
                     renderer = None;
-                    emit(Event::Fallback);
+                    emit(Event::Fallback(settings));
                 }
             }
         }
@@ -606,6 +637,63 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RES: usize = yamusic_core::config::DEFAULT_VIBE_RESOLUTION as usize;
+
+    #[test]
+    fn crop_follows_canvas_resolution() {
+        let crop = [0.25, 0.0, 0.75, 1.0];
+        assert_eq!(crop_pixels(crop, 125), [29, 0, 96, 125]);
+        assert_eq!(crop_pixels(crop, 325), [79, 0, 246, 325]);
+        assert_eq!(crop_pixels(crop, 650), [160, 0, 490, 650]);
+    }
+
+    #[test]
+    fn frame_uses_selected_resolution() {
+        let u = dump_uniforms(1234.5, 0.5, 0.0);
+        for side in [125, RES, 650, 1000] {
+            let mut renderer = Renderer::new(side);
+            let frame = renderer.frame(&u, 3, OPACITY, [0, 0, side, side]);
+            let [x, y, w, h] = frame.rect;
+            assert_eq!(frame.side, side);
+            assert!(w > 1 && h > 1 && x + w <= side && y + h <= side);
+            assert_eq!((frame.pixels.width(), frame.pixels.height()), (w as u32, h as u32));
+        }
+    }
+
+    #[test]
+    fn cached_shader_matches_worker_pixels() {
+        // Три прохода GLSL из vibeAnimationNew.js на GLES, прозрачный кадр с активным лайком.
+        // Нечётная сторона заодно проверяет округление размера кэша шума до 63×63.
+        let mut renderer = Renderer::new(125);
+        renderer.render(&dump_uniforms(1234.5, 0.4, 0.7), 3, 1.0, [0, 0, 125, 125]);
+        for (x, y, rgba) in [
+            (58, 50, [86, 181, 249, 249]),
+            (80, 56, [118, 33, 137, 172]),
+            (73, 41, [11, 1, 10, 53]),
+            (62, 62, [132, 255, 255, 255]),
+            (56, 81, [23, 10, 59, 101]),
+            (37, 76, [28, 7, 41, 96]),
+        ] {
+            let p = renderer.canvas[y * 125 + x];
+            let actual = [p.r, p.g, p.b, p.a];
+            assert!(actual.iter().zip(rgba).all(|(a, b)| a.abs_diff(b) <= 4), "({x}, {y}): {actual:?} ≠ {rgba:?}");
+        }
+    }
+
+    #[test]
+    fn lite_animation_ignores_audio_of_the_third_layer() {
+        let mut renderer = Renderer::new(RES);
+        let mut frame = |audio| {
+            let mut u = dump_uniforms(1234.5, 0.0, 0.0);
+            u.audio = audio;
+            renderer.render(&u, 2, OPACITY, [0, 0, RES, RES]);
+            renderer.canvas.clone()
+        };
+        let resting = frame([0.0; 3]);
+        assert!(frame([1.0, 0.0, 0.0]) != resting);
+        assert!(frame([0.0, 0.0, 1.0]) == resting);
+    }
 
     #[test]
     fn noise_stays_in_range() {
@@ -632,7 +720,7 @@ mod tests {
             [0.8333333, 0.0, 1.0], [0.1833333, 0.0, 1.0], [0.0, 0.8166667, 1.0],
             [1.0, 0.0, 0.5833333], [0.7666667, 0.0, 1.0], [0.0, 0.2333333, 1.0],
         ];
-        Uniforms { time, colors, audio: [audio; 3], react: [react; 3] }
+        Uniforms { time, blobs: Uniforms::blob_params(time.into()), colors, audio: [audio; 3], react: [react; 3] }
     }
 
     /// Холст поверх фона страницы #121212 — как в браузере.
@@ -661,19 +749,18 @@ mod tests {
         out
     }
 
-    /// Холст в половину стороны с шумом на сетке 8 px, растянутый на экране, почти не
-    /// отличается от полного холста с сеткой 4 px — того, что сверен с GLSL оригинала по
-    /// tools/ref форка: окно и так увеличивает холст оригинала в 2,5–4 раза.
+    /// Сравнить кадры на экране при обычном и полном разрешении с учётом
+    /// масштабирования и половинной текстуры шума на каждом холсте.
     #[test]
-    fn half_canvas_looks_like_full() {
+    fn default_canvas_looks_like_reference() {
         for (time, audio, react) in [(1234.5, 0.0, 0.0), (3141.7, 0.4, 0.7), (60.2, 1.0, 0.0)] {
             let u = dump_uniforms(time, audio, react);
-            let (mut full, mut half) = (Renderer::with_grid(SIZE, 4), Renderer::new(RES));
+            let (mut full, mut standard) = (Renderer::new(SIZE), Renderer::new(RES));
             full.render(&u, 3, OPACITY, [0, 0, SIZE, SIZE]);
-            half.render(&u, 3, OPACITY, [0, 0, RES, RES]);
+            standard.render(&u, 3, OPACITY, [0, 0, RES, RES]);
             // Холст на экране: 650 → 1950 (окно 1900 px в ширину при масштабе 100%).
             let to = SIZE * 3;
-            let (a, b) = (upscale(&over_page(&full), SIZE, to), upscale(&over_page(&half), RES, to));
+            let (a, b) = (upscale(&over_page(&full), SIZE, to), upscale(&over_page(&standard), RES, to));
             let diffs: Vec<f32> = a.iter().zip(&b).flat_map(|(p, q)| (0..3).map(move |c| (p[c] - q[c]).abs())).collect();
             let mean = diffs.iter().sum::<f32>() / diffs.len() as f32;
             let mut sorted = diffs;

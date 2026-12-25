@@ -50,12 +50,13 @@ pub(super) struct VibeAnim {
     pub visible: Option<bool>,
     pub playing: Option<bool>,
     pub palette: Option<crate::vibe::Palette>,
+    pub settings: Option<crate::vibe::Settings>,
     /// Трек и был ли он лайкнут: лайк того же трека — вспышка, как у оригинала.
     pub like: Option<(String, bool)>,
-    /// Кадры не успевали: до перезапуска остаётся неподвижная картинка.
+    /// Кадры не успевали: до смены настроек остаётся неподвижная картинка.
     pub failed: bool,
-    /// Видимая часть холста в пикселях счёта; нули — страница её ещё не сообщила.
-    pub crop: [usize; 4],
+    /// Видимая часть холста в долях стороны; нули — страница её ещё не сообщила.
+    pub crop: [f32; 4],
 }
 
 #[derive(Default)]

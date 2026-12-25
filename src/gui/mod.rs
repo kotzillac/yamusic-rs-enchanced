@@ -232,6 +232,9 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     keys::init(&app, &cfg.hotkeys);
     app.set_log_volume(cfg.log_volume);
     app.set_wave_motion(cfg.wave_motion);
+    app.set_vibe_resolution(cfg.vibe_resolution);
+    app.set_vibe_fps(cfg.vibe_fps);
+    app.set_vibe_energy(cfg.vibe_energy);
     modals::apply_ai_lyrics_settings(&app, &cfg);
     yamusic_core::lyrics::configure(&cfg);
     app.set_crossfade(cfg.crossfade_secs > 0);

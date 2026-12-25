@@ -401,6 +401,15 @@ impl Ctx {
                 st.cfg.wave_motion = on;
                 st.cfg.save();
             }
+            "vibe" => {
+                let mut st = self.st.borrow_mut();
+                st.cfg.vibe_resolution = app.get_vibe_resolution();
+                st.cfg.vibe_fps = app.get_vibe_fps();
+                st.cfg.vibe_energy = app.get_vibe_energy();
+                st.cfg.save();
+                drop(st);
+                self.sync_player();
+            }
             "nav-trends" | "nav-concerts" | "nav-nonmusic" => {
                 let mut st = self.st.borrow_mut();
                 let cfg = &mut st.cfg;

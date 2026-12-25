@@ -9,6 +9,10 @@ use std::sync::OnceLock;
 pub const CROSSFADE_SECS: u32 = 6;
 /// Сколько секунд можно выбрать ползунком кроссфейда.
 pub const CROSSFADE_RANGE: std::ops::RangeInclusive<u32> = 1..=10;
+pub const DEFAULT_VIBE_RESOLUTION: i32 = 400;
+pub const VIBE_RESOLUTION_RANGE: std::ops::RangeInclusive<i32> = 125..=1000;
+pub const VIBE_FPS_RANGE: std::ops::RangeInclusive<i32> = 5..=60;
+pub const VIBE_ENERGY_RANGE: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -70,8 +74,14 @@ pub struct Config {
     pub allow_explicit: bool,
     /// Добавлять треки в конец плейлиста, а не в начало.
     pub add_to_end: bool,
-    /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
+    /// Анимация «Моей волны» во время воспроизведения и на паузе.
     pub wave_motion: bool,
+    /// Сторона холста в пикселях на компьютере, на телефоне задаёт масштаб отрисовки.
+    pub vibe_resolution: i32,
+    /// Частота кадров воркера «Моей волны».
+    pub vibe_fps: i32,
+    /// Множитель скорости движения «Моей волны».
+    pub vibe_energy: f32,
     /// Локальное распознавание текста песни по аудио вместо текстов Яндекс Музыки.
     pub ai_lyrics_enabled: bool,
     pub ai_lyrics_automatic: bool,
@@ -140,7 +150,10 @@ impl Default for Config {
             update_notify_only: false,
             allow_explicit: true,
             add_to_end: false,
-            wave_motion: false,
+            wave_motion: true,
+            vibe_resolution: DEFAULT_VIBE_RESOLUTION,
+            vibe_fps: 25,
+            vibe_energy: 1.0,
             ai_lyrics_enabled: false,
             ai_lyrics_automatic: true,
             ai_lyrics_quality: "high".into(),
@@ -249,6 +262,9 @@ impl Config {
             }),
             Err(_) => Config::default(),
         };
+        c.vibe_resolution = c.vibe_resolution.clamp(*VIBE_RESOLUTION_RANGE.start(), *VIBE_RESOLUTION_RANGE.end());
+        c.vibe_fps = c.vibe_fps.clamp(*VIBE_FPS_RANGE.start(), *VIBE_FPS_RANGE.end());
+        c.vibe_energy = c.vibe_energy.clamp(*VIBE_ENERGY_RANGE.start(), *VIBE_ENERGY_RANGE.end());
         let sec = secrets();
         c.token = c.token_sealed.as_deref().and_then(sec.open);
         c.refresh_token = c.refresh_sealed.as_deref().and_then(sec.open);
@@ -385,6 +401,24 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+
+#[cfg(test)]
+#[test]
+fn wave_animation_settings_default_and_persist() {
+    let mut cfg = Config::parse("{}").unwrap();
+    assert!(cfg.wave_motion);
+    assert_eq!(cfg.vibe_fps, 25);
+    assert_eq!((cfg.vibe_resolution, cfg.vibe_energy), (400, 1.0));
+    assert_eq!(*VIBE_RESOLUTION_RANGE.end(), 1000);
+    cfg.wave_motion = false;
+    cfg.vibe_resolution = 1000;
+    cfg.vibe_fps = 50;
+    cfg.vibe_energy = 0.5;
+    let cfg = Config::parse(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert!(!cfg.wave_motion);
+    assert_eq!(cfg.vibe_fps, 50);
+    assert_eq!((cfg.vibe_resolution, cfg.vibe_energy), (1000, 0.5));
+}
 
 #[cfg(test)]
 #[test]

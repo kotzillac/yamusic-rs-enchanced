@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
+use slint::winit_030::WinitWindowAccessor;
 use yamusic_core::api::wave::{is_activity, station_likable, station_sharable};
 use yamusic_core::config::log;
 use yamusic_core::player::{Cmd, Source};
@@ -466,11 +467,32 @@ impl Ctx {
     /// «Движение волны». Здесь решается, считать ли его сейчас, и передаётся то же, что
     /// оригинал шлёт воркеру. В «Лёгком» режиме остаётся неподвижная картинка.
     pub(in crate::gui) fn sync_vibe_anim(self: &Rc<Self>, playing: bool, track: Option<&yamusic_core::api::Track>) {
-        use crate::vibe::{Msg, Palette};
+        use crate::vibe::{Msg, Palette, Settings};
+        use yamusic_core::config::{VIBE_ENERGY_RANGE, VIBE_FPS_RANGE, VIBE_RESOLUTION_RANGE};
         let ui = self.ui();
         let app = ui.global::<App>();
         let w = ui.window();
-        let on = app.get_wave_motion() && !app.get_classic() && !self.lite.get() && !self.st.borrow().wave.vibe.failed;
+        let rate = w.with_winit_window(|w| w.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
+        let settings = Settings {
+            refresh: Duration::from_secs_f64(1000.0 / rate.flatten().unwrap_or(60_000).clamp(30_000, 240_000) as f64),
+            fps: app.get_vibe_fps().clamp(*VIBE_FPS_RANGE.start(), *VIBE_FPS_RANGE.end()) as u32,
+            resolution: app.get_vibe_resolution().clamp(*VIBE_RESOLUTION_RANGE.start(), *VIBE_RESOLUTION_RANGE.end())
+                as usize,
+            energy: app.get_vibe_energy().clamp(*VIBE_ENERGY_RANGE.start(), *VIBE_ENERGY_RANGE.end()),
+        };
+        let failed = {
+            let mut st = self.st.borrow_mut();
+            let v = &mut st.wave.vibe;
+            if v.settings != Some(settings) {
+                v.settings = Some(settings);
+                v.failed = false;
+                if let Some(handle) = &v.handle {
+                    handle.send(Msg::Settings(settings));
+                }
+            }
+            v.failed
+        };
+        let on = app.get_wave_motion() && !app.get_classic() && !self.lite.get() && !failed;
         let mounted = on && app.get_page() == Page::Wave && !app.get_logged_out();
         // За полноэкранным плеером, в мини-плеере, в трее и в свёрнутом окне пятна не видно.
         // Под Wayland Slint может считать окно свёрнутым и после разворачивания из панели
@@ -487,7 +509,7 @@ impl Ctx {
         let existing = self.st.borrow().wave.vibe.handle.clone();
         let handle = existing.unwrap_or_else(|| {
             let weak = self.ui.clone();
-            let handle = crate::vibe::Vibe::spawn(move |event| {
+            let handle = crate::vibe::Vibe::spawn(settings, move |event| {
                 let _ = weak.upgrade_in_event_loop(move |ui| with_ctx(|c| c.on_vibe_event(&ui, event)));
             });
             let crop = self.st.borrow().wave.vibe.crop;
@@ -538,7 +560,7 @@ impl Ctx {
             Event::Frame(_) if !v.mounted => {}
             Event::Frame(frame) => {
                 // Место кадра на холсте — долями его стороны.
-                let side = crate::vibe::RES as f32;
+                let side = frame.side as f32;
                 let [x, y, w, h] = frame.rect.map(|v| v as f32 / side);
                 app.set_vibe_x(x);
                 app.set_vibe_y(y);
@@ -546,9 +568,15 @@ impl Ctx {
                 app.set_vibe_h(h);
                 app.set_vibe_frame(Image::from_rgba8_premultiplied(frame.pixels));
             }
-            Event::Fallback => {
+            Event::Fallback(settings) => {
+                if v.settings != Some(settings) {
+                    return;
+                }
                 v.failed = true;
                 v.mounted = false;
+                if let Some(handle) = &v.handle {
+                    handle.send(crate::vibe::Msg::Mount(false));
+                }
                 app.set_vibe_anim(false);
                 app.set_vibe_frame(Image::default());
                 return;
@@ -591,10 +619,7 @@ pub(super) fn bind(app: &App) {
     });
     app.on_vibe_crop(|x0, y0, x1, y1| {
         with_ctx(|c| {
-            let side = crate::vibe::RES as f32;
-            let lo = |v: f32| (v * side - 2.0).clamp(0.0, side) as usize;
-            let hi = |v: f32| (v * side + 2.0).clamp(0.0, side).ceil() as usize;
-            let crop = [lo(x0), lo(y0), hi(x1), hi(y1)];
+            let crop = [x0, y0, x1, y1];
             let mut st = c.st.borrow_mut();
             st.wave.vibe.crop = crop;
             if let Some(h) = &st.wave.vibe.handle {

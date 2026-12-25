@@ -8,9 +8,8 @@ use rodio::{Sink, StreamError};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Сколько последних сэмплов помнит [`Tap`]: окно анализатора пятна «Моей волны»
-/// (`analyser.fftSize = 32` у оригинала).
-pub const TAP_LEN: usize = 32;
+/// Запас на несколько кадров анимации (341 мс при 48 кГц).
+const TAP_LEN: usize = 16384;
 
 /// Последние сэмплы, ушедшие в звуковую карту, сведённые в моно: по ним пятно «Моей волны»
 /// откликается на музыку. У оригинала анализатор стоит в конце цепочки деки, после громкости
@@ -20,8 +19,6 @@ pub struct Tap {
     on: AtomicBool,
     ring: [AtomicU32; TAP_LEN],
     pos: AtomicUsize,
-    /// Сколько раз звуковой поток писал: не растёт — звук не идёт и в кольце старые сэмплы.
-    writes: AtomicU32,
     rate: AtomicU32,
 }
 
@@ -29,7 +26,6 @@ pub static TAP: Tap = Tap {
     on: AtomicBool::new(false),
     ring: [const { AtomicU32::new(0) }; TAP_LEN],
     pos: AtomicUsize::new(0),
-    writes: AtomicU32::new(0),
     rate: AtomicU32::new(44_100),
 };
 
@@ -38,11 +34,20 @@ impl Tap {
         self.on.store(on, Ordering::Relaxed);
     }
 
-    /// Счётчик записей, последние сэмплы от старых к новым и частота выхода.
-    pub fn snapshot(&self) -> (u32, [f32; TAP_LEN], u32) {
-        let pos = self.pos.load(Ordering::Relaxed);
-        let samples = std::array::from_fn(|i| f32::from_bits(self.ring[(pos + i) % TAP_LEN].load(Ordering::Relaxed)));
-        (self.writes.load(Ordering::Relaxed), samples, self.rate.load(Ordering::Relaxed))
+    pub(super) fn position(&self) -> usize {
+        self.pos.load(Ordering::Acquire)
+    }
+
+    /// Читаем новые кадры, пропуская перезаписанные за время долгой паузы.
+    pub(super) fn read(&self, cursor: &mut usize, mut consume: impl FnMut(f32, u32)) {
+        let end = self.position();
+        let count = end.wrapping_sub(*cursor).min(TAP_LEN);
+        let rate = self.rate.load(Ordering::Relaxed);
+        for i in (1..=count).rev() {
+            let slot = end.wrapping_sub(i) % TAP_LEN;
+            consume(f32::from_bits(self.ring[slot].load(Ordering::Relaxed)), rate);
+        }
+        *cursor = end;
     }
 }
 
@@ -62,29 +67,24 @@ fn hold_peak(sample: f32) -> f32 {
     (PEAK_KNEE + rise).copysign(sample)
 }
 
-/// Заполнить буфер звуковой карты из микшера. Пока отвод слушают, последние `TAP_LEN` кадров
-/// буфера (среднее по каналам, как сводит в моно анализатор) уходят в [`TAP`].
+/// Передаём весь моносигнал, чтобы не пропустить короткий удар между кадрами анимации.
 fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut DynamicMixer<f32>, channels: usize) {
     if !TAP.on.load(Ordering::Relaxed) {
         data.iter_mut().for_each(|d| *d = T::from_sample(hold_peak(mixer.next().unwrap_or(0.0))));
         return;
     }
-    let from = (data.len() / channels).saturating_sub(TAP_LEN);
     let mut pos = TAP.pos.load(Ordering::Relaxed);
-    for (i, frame) in data.chunks_mut(channels).enumerate() {
+    for frame in data.chunks_mut(channels) {
         let mut sum = 0.0;
         for d in frame {
             let s = hold_peak(mixer.next().unwrap_or(0.0));
             sum += s;
             *d = T::from_sample(s);
         }
-        if i >= from {
-            TAP.ring[pos].store((sum / channels as f32).to_bits(), Ordering::Relaxed);
-            pos = (pos + 1) % TAP_LEN;
-        }
+        TAP.ring[pos % TAP_LEN].store((sum / channels as f32).to_bits(), Ordering::Relaxed);
+        pos = pos.wrapping_add(1);
     }
-    TAP.pos.store(pos, Ordering::Relaxed);
-    TAP.writes.fetch_add(1, Ordering::Relaxed);
+    TAP.pos.store(pos, Ordering::Release);
 }
 
 pub struct Output {

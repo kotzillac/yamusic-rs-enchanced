@@ -10,6 +10,16 @@ mod sprites;
 mod vibe;
 mod yandex_id;
 
+#[cfg(any(
+    all(feature = "renderer-software", feature = "renderer-d3d"),
+    all(feature = "renderer-software", feature = "renderer-vulkan"),
+    all(feature = "renderer-d3d", feature = "renderer-vulkan"),
+))]
+compile_error!("Выберите только один рендерер: renderer-software, renderer-d3d или renderer-vulkan");
+
+#[cfg(all(feature = "renderer-d3d", not(target_os = "windows")))]
+compile_error!("renderer-d3d поддерживается только на Windows");
+
 /// С `panic = "abort"` и без консоли паника закрывает приложение без следа. Пишем в log.txt
 /// поток, сообщение и место: стек в сборке со `strip` — одни адреса.
 fn log_panics() {
@@ -43,14 +53,20 @@ fn main() -> Result<(), slint::PlatformError> {
         platform::sys::wake_existing();
         return Ok(());
     }
-    // На Windows Skia использует аппаратное ускорение через Direct3D 12.
-    // На остальных платформах сохраняем программную отрисовку.
+    // По умолчанию на Windows используем Direct3D 12, на остальных платформах — CPU.
     // Режим работы («Плавный» или «Лёгкий») меняет только анимации
     // и кэши и переключается на лету (gui::apply_mode).
-    #[cfg(target_os = "windows")]
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia".into()).require_d3d().select()?;
-    #[cfg(not(target_os = "windows"))]
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia-software".into()).select()?;
+    let backend = slint::BackendSelector::new().backend_name("winit".into());
+    let backend = if cfg!(feature = "renderer-vulkan") {
+        backend.renderer_name("skia".into()).require_vulkan()
+    } else if cfg!(feature = "renderer-d3d")
+        || (cfg!(target_os = "windows") && !cfg!(feature = "renderer-software"))
+    {
+        backend.renderer_name("skia".into()).require_d3d()
+    } else {
+        backend.renderer_name("skia-software".into())
+    };
+    backend.select()?;
     // По app_id (Wayland) и WM_CLASS (X11) окружение находит .desktop и значок.
     #[cfg(target_os = "linux")]
     slint::set_xdg_app_id("yamusic-rs")?;

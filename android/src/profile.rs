@@ -55,6 +55,9 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
     p.set_wave_motion(c.wave_motion);
+    p.set_vibe_resolution(c.vibe_resolution);
+    p.set_vibe_fps(c.vibe_fps);
+    p.set_vibe_energy(c.vibe_energy);
     p.set_crossfade(c.crossfade_secs > 0);
     p.set_updates(c.check_updates);
     p.set_eq_on(c.eq_on);
@@ -88,6 +91,9 @@ pub fn bind(ui: &App, player: &Player) {
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
+        c.vibe_resolution = p.get_vibe_resolution();
+        c.vibe_fps = p.get_vibe_fps();
+        c.vibe_energy = p.get_vibe_energy();
         let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };
         if crossfade != c.crossfade_secs {
             c.crossfade_secs = crossfade;
