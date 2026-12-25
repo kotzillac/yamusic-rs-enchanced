@@ -149,7 +149,8 @@ fn bitmap(image: &RgbaImage) -> HBITMAP {
         return null_mut();
     }
     let output = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), image.as_raw().len()) };
-    for (dst, src) in output.chunks_exact_mut(4).zip(image.pixels()) {
+    let (pixels, _) = output.as_chunks_mut::<4>();
+    for (dst, src) in pixels.iter_mut().zip(image.pixels()) {
         let a = src[3] as u16;
         for (d, s) in dst[..3].iter_mut().zip([src[2], src[1], src[0]]) {
             *d = (s as u16 * a / 255) as u8;

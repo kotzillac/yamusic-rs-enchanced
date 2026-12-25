@@ -73,7 +73,7 @@ jobs:
           echo "LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
       - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows' && (matrix.backend == 'cuda' || matrix.cpu == 'aarch64')
+        if: runner.os == 'Windows'
         with:
           arch: ${{ matrix.cpu == 'aarch64' && 'arm64' || 'x64' }}
 
@@ -106,34 +106,31 @@ jobs:
       - run: cargo test --release
         if: matrix.cpu == 'x86-64-v3' && matrix.backend == 'no-cuda'
 
+      # Git Bash ставит /usr/bin/link.exe перед линкером MSVC в PATH.
       - name: Сборка
-        shell: bash
+        shell: pwsh
         env:
           CPU: ${{ matrix.cpu }}
           BACKEND: ${{ matrix.backend }}
         run: |
-          args=()
-          if [[ "$BACKEND" == cuda ]]; then
-            args+=(--features yamusic-core/cuda)
-          fi
-          host=$(rustc -vV | sed -n 's/^host: //p')
-          if [[ "$CPU" == aarch64 ]]; then
-            [[ "$host" == aarch64-* ]] || { echo "::error::Expected ARM64 Rust, got $host"; exit 1; }
-          else
-            export RUSTFLAGS="-C target-cpu=$CPU"
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              export RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro"
-            fi
-            if [[ "$CPU" == x86-64-v4 ]]; then
-              export GGML_AVX512=ON
-            fi
-          fi
+          $target = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+          $features = @()
+          if ($env:BACKEND -eq 'cuda') {
+            $features = @('--features', 'yamusic-core/cuda')
+          }
+          if ($env:CPU -eq 'aarch64') {
+            if ($target -notlike 'aarch64-*') { throw "Expected ARM64 Rust, got $target" }
+          } else {
+            $env:RUSTFLAGS = "-C target-cpu=$env:CPU"
+            if ($IsWindows) { $env:RUSTFLAGS += ' -C link-arg=/Brepro' }
+            if ($env:CPU -eq 'x86-64-v4') { $env:GGML_AVX512 = 'ON' }
+          }
           # Явный --target оставляет build.rs и процедурные макросы совместимыми с CPU раннера.
-          cargo build --locked --release --target "$host" "${args[@]}"
-          mkdir -p target/release
-          exe=""
-          if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
-          cp "target/$host/release/yamusic-rs$exe" target/release/
+          cargo build --locked --release --target $target @features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = if ($IsWindows) { 'yamusic-rs.exe' } else { 'yamusic-rs' }
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item "target/$target/release/$binary" target/release/
 
       - name: EXE и SHA-256
         if: runner.os == 'Windows'

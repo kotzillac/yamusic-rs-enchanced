@@ -180,7 +180,7 @@ impl Reaction {
 }
 
 enum Msg {
-    Cmd(Cmd),
+    Cmd(Box<Cmd>),
     Seek { seconds: f32, track_generation: u64, request: u64 },
     Account(Res<Account>),
     Likes(String, Res<Vec<String>>),
@@ -230,7 +230,7 @@ impl Player {
     }
 
     pub fn send(&self, c: Cmd) {
-        let _ = self.tx.send(Msg::Cmd(c));
+        let _ = self.tx.send(Msg::Cmd(Box::new(c)));
     }
 
     /// Перед выходом: дождаться, пока Ynison запишет, где остановились, но не дольше 3 секунд.

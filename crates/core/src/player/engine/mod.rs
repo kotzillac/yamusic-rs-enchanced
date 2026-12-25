@@ -155,7 +155,7 @@ impl Engine {
         loop {
             match rx.recv_timeout(self.ynison.timeout()) {
                 Ok(msg) => {
-                    let leave = matches!(msg, Msg::Cmd(Cmd::Leave(_)));
+                    let leave = matches!(&msg, Msg::Cmd(c) if matches!(**c, Cmd::Leave(_)));
                     self.handle(msg);
                     if leave {
                         break;
@@ -345,7 +345,7 @@ impl Engine {
 
     pub(super) fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Cmd(c) => self.cmd(c),
+            Msg::Cmd(c) => self.cmd(*c),
             Msg::Remote { request, .. } if request != self.ynison.remote_request || self.ynison.session.is_none() => {}
             Msg::Remote { paused, res, .. } => {
                 self.ynison.remote_pending = false;
