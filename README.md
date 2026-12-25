@@ -247,32 +247,32 @@ RS — обычная программа: интерфейс на [Slint](https:
 #### Что-то сломалось
 
 Лог лежит в `%APPDATA%\yamusic-rs\log.txt`, на Linux в `~/.config/yamusic-rs/log.txt`. API Яндекса
-неофициальный и иногда меняется. Откройте [issue](https://github.com/SpolzerMod/yamusic-rs/issues/new/choose),
-форма подскажет, что приложить. Просто вопрос — в [обсуждения](https://github.com/SpolzerMod/yamusic-rs/discussions/categories/q-a).
+неофициальный и иногда меняется. Откройте [issue](https://github.com/kotzillac/yamusic-rs-enchanced/issues/new/choose),
+форма подскажет, что приложить. Просто вопрос — в [обсуждения](https://github.com/kotzillac/yamusic-rs-enchanced/discussions/categories/q-a).
 
 ## Как помочь
 
-Нашли ошибку или расхождение с оригиналом — откройте [issue](https://github.com/SpolzerMod/yamusic-rs/issues/new/choose).
+Нашли ошибку или расхождение с оригиналом — откройте [issue](https://github.com/kotzillac/yamusic-rs-enchanced/issues/new/choose).
 Если дело в безопасности токена или обновлений, пишите не в issue, а через
-[Report a vulnerability](https://github.com/SpolzerMod/yamusic-rs/security/advisories/new).
+[Report a vulnerability](https://github.com/kotzillac/yamusic-rs-enchanced/security/advisories/new).
 
 Хотите прислать код — всё про сборку и pull request в [CONTRIBUTING.md](CONTRIBUTING.md), задачи
-попроще помечены [good first issue](https://github.com/SpolzerMod/yamusic-rs/labels/good%20first%20issue).
+попроще помечены [good first issue](https://github.com/kotzillac/yamusic-rs-enchanced/labels/good%20first%20issue).
 
-RS бесплатный и без рекламы. Если пригодился, можно поддержать через
+RS бесплатный и без рекламы. Если пригодился, изначального автора, можно поддержать через
 [CloudTips](https://pay.cloudtips.ru/p/befb620d) или просто поставить звезду.
 
 <a href="https://star-history.com/#SpolzerMod/yamusic-rs&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SpolzerMod/yamusic-rs&type=Date&theme=dark">
-    <img alt="График звёзд проекта по датам" src="https://api.star-history.com/svg?repos=SpolzerMod/yamusic-rs&type=Date" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=kotzillac/yamusic-rs-enchanced&type=Date&theme=dark">
+    <img alt="График звёзд проекта по датам" src="https://api.star-history.com/svg?repos=kotzillac/yamusic-rs-enchanced&type=Date" width="100%">
   </picture>
 </a>
 
 ## Разработка
 
 ```bash
-git clone https://github.com/SpolzerMod/yamusic-rs
+git clone https://github.com/kotzillac/yamusic-rs-enchanced
 cd yamusic-rs
 cargo run-fast
 ```
@@ -289,8 +289,8 @@ cargo run-fast
 
 ### Участники
 
-<a href="https://github.com/SpolzerMod/yamusic-rs/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=SpolzerMod/yamusic-rs" alt="Участники проекта">
+<a href="https://github.com/kotzillac/yamusic-rs-enchanced/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=kotzillac/yamusic-rs-enchanced" alt="Участники проекта">
 </a>
 
 ## Лицензия
