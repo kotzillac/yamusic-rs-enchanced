@@ -1,6 +1,6 @@
 # Каждый push и PR: clippy, тесты и сборки в артефактах: exe для Windows, .deb, .rpm и
-# AppImage для Linux (x86_64 и aarch64), лаунчер и APK для Android. Тег v* (например v1.0.1): то же
-# и релиз со всеми файлами. Его создаёт отдельное задание после всех сборок. Встроенная
+# AppImage для Linux, лаунчеры для Windows и Linux (x64) и APK для Android. Тег v* (например v1.0.1): то же
+# и релиз со всеми файлами. Ручной запуск с publish выпускает приложение и лаунчеры для ПК. Встроенная
 # обновлялка на Windows ищет в релизе yamusic-rs.exe, на Android — APK.
 name: Сборка
 
@@ -10,15 +10,61 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Опубликовать релиз Windows и Linux (x64) по версии из Cargo.toml
+        type: boolean
+        default: true
 
 jobs:
+  prepare:
+    name: Проверка версии релиза
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Проверка тега и существующего релиза
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="v$version"
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Тег $GITHUB_REF_NAME, а в Cargo.toml версия $version"
+            exit 1
+          fi
+          ref="refs/tags/$tag"
+          # Для аннотированного тега последняя строка содержит коммит, на который он указывает.
+          refs=$(git ls-remote origin "$ref" "$ref^{}")
+          tagged_commit=$(awk 'END {print $1}' <<< "$refs")
+          if [[ -n "$tagged_commit" && "$tagged_commit" != "$commit" ]]; then
+            echo "::error::Тег $tag уже указывает на другой коммит. Увеличьте версию в Cargo.toml."
+            exit 1
+          fi
+          released_tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if grep -Fxq -- "$tag" <<< "$released_tags"; then
+            echo "::error::Релиз $tag уже существует. Увеличьте версию в Cargo.toml."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
   desktop:
+    needs: prepare
+    if: ${{ !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
     name: ${{ matrix.os }} / ${{ matrix.cpu }} / ${{ matrix.backend }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows, linux]
-        cpu: [x86-64-v3, x86-64-v4, aarch64]
+        cpu: [x86-64-v3, x86-64-v4]
         backend: [no-cuda, cuda]
         include:
           - os: windows
@@ -31,33 +77,17 @@ jobs:
             runner: ubuntu-22.04
           - os: windows
             runner: windows-2022
-          - os: windows
-            cpu: aarch64
-            runner: windows-11-arm
           # Ubuntu 22.04 сохраняет совместимость с glibc 2.35.
           - os: linux
             runner: ubuntu-22.04
-          - os: linux
-            cpu: aarch64
-            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       VARIANT: ${{ matrix.cpu }}-${{ matrix.backend }}
       GGML_NATIVE: 'OFF'
       # В CI нет GPU для автоопределения архитектуры.
-      CMAKE_CUDA_ARCHITECTURES: ${{ matrix.cpu == 'aarch64' && '80-virtual' || '75-virtual;80-virtual' }}
+      CMAKE_CUDA_ARCHITECTURES: '75-virtual;80-virtual'
     steps:
       - uses: actions/checkout@v7
-
-      - name: Тег совпадает с версией в Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Тег $GITHUB_REF_NAME, а в Cargo.toml версия $v"
-            exit 1
-          fi
 
       - name: Зависимости сборки Linux
         if: runner.os == 'Linux'
@@ -70,8 +100,7 @@ jobs:
       - name: CUDA Toolkit для Linux
         if: runner.os == 'Linux' && matrix.backend == 'cuda'
         run: |
-          arch=${{ matrix.cpu == 'aarch64' && 'sbsa' || 'x86_64' }}
-          repo="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/$arch"
+          repo="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64"
           curl -fsSL --retry 3 "$repo/cuda-keyring_1.1-1_all.deb" -o "$RUNNER_TEMP/cuda-keyring.deb"
           sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
           sudo apt-get update -qq
@@ -83,18 +112,11 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
-          arch: ${{ matrix.cpu == 'aarch64' && 'arm64' || 'x64' }}
+          arch: x64
 
       - name: Компилятор Whisper для Windows
-        if: runner.os == 'Windows' && (matrix.backend == 'cuda' || matrix.cpu == 'aarch64')
-        run: |
-          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
-          # ggml на Windows ARM64 требует Clang для кода CPU.
-          if ($env:RUNNER_ARCH -eq 'ARM64') {
-            "CMAKE_C_COMPILER=clang-cl" >> $env:GITHUB_ENV
-            "CMAKE_CXX_COMPILER=clang-cl" >> $env:GITHUB_ENV
-            "CMAKE_CUDA_HOST_COMPILER=$((Get-Command cl.exe).Source)" >> $env:GITHUB_ENV
-          }
+        if: runner.os == 'Windows' && matrix.backend == 'cuda'
+        run: '"CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV'
 
       - name: CUDA Toolkit для Windows
         if: runner.os == 'Windows' && matrix.backend == 'cuda'
@@ -102,7 +124,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ matrix.runner == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -126,21 +147,17 @@ jobs:
           if ($env:BACKEND -eq 'cuda') {
             $features = @('--features', 'yamusic-core/cuda')
           }
-          if ($env:CPU -eq 'aarch64') {
-            if ($target -notlike 'aarch64-*') { throw "Expected ARM64 Rust, got $target" }
-          } else {
-            $env:RUSTFLAGS = "-C target-cpu=$env:CPU"
-            if ($IsWindows) { $env:RUSTFLAGS += ' -C link-arg=/Brepro' }
-            if ($env:CPU -eq 'x86-64-v4') { $env:GGML_AVX512 = 'ON' }
-            if ($env:CPU -eq 'x86-64') {
-              # GGML_NATIVE=OFF всё ещё оставляет SIMD-расширения включёнными по умолчанию.
-              $env:GGML_SSE42 = 'OFF'
-              $env:GGML_AVX = 'OFF'
-              $env:GGML_AVX2 = 'OFF'
-              $env:GGML_BMI2 = 'OFF'
-              $env:GGML_F16C = 'OFF'
-              $env:GGML_FMA = 'OFF'
-            }
+          $env:RUSTFLAGS = "-C target-cpu=$env:CPU"
+          if ($IsWindows) { $env:RUSTFLAGS += ' -C link-arg=/Brepro' }
+          if ($env:CPU -eq 'x86-64-v4') { $env:GGML_AVX512 = 'ON' }
+          if ($env:CPU -eq 'x86-64') {
+            # GGML_NATIVE=OFF всё ещё оставляет SIMD-расширения включёнными по умолчанию.
+            $env:GGML_SSE42 = 'OFF'
+            $env:GGML_AVX = 'OFF'
+            $env:GGML_AVX2 = 'OFF'
+            $env:GGML_BMI2 = 'OFF'
+            $env:GGML_F16C = 'OFF'
+            $env:GGML_FMA = 'OFF'
           }
           # Явный --target оставляет build.rs и процедурные макросы совместимыми с CPU раннера.
           cargo build --locked --release --target $target @features
@@ -204,6 +221,8 @@ jobs:
           archive: false
 
   launcher:
+    needs: prepare
+    if: ${{ !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
     name: Launcher / ${{ matrix.os }} / ${{ matrix.cpu }}
     strategy:
       fail-fast: false
@@ -213,18 +232,10 @@ jobs:
             cpu: x86-64
             runner: windows-2022
             target: x86_64-pc-windows-msvc
-          - os: windows
-            cpu: aarch64
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
           - os: linux
             cpu: x86-64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - os: linux
-            cpu: aarch64
-            runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     env:
       LAUNCHER_ASSET: yamusic-rs-launcher-${{ matrix.os }}-${{ matrix.cpu }}${{ matrix.os == 'windows' && '.exe' || '' }}
@@ -233,7 +244,7 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
-          arch: ${{ matrix.cpu == 'aarch64' && 'arm64' || 'x64' }}
+          arch: x64
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-${{ matrix.target }}
@@ -263,21 +274,30 @@ jobs:
           archive: false
 
   # APK для телефонов (arm64-v8a, Android 8+). Ключ выпуска лежит в секретах репозитория,
-  # без него по тегу сборка падает: APK с другой подписью не встанет поверх уже установленного.
+  # для релиза нужна та же подпись, что и у уже установленного приложения.
   android:
+    needs: prepare
+    if: >-
+      ${{ !cancelled() &&
+          (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') &&
+          !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
 
-      - name: Ключ выпуска есть
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Проверка секретов подписи APK
+        if: needs.prepare.outputs.tag != ''
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE" ]; then
-            echo "::error::Нет секрета ANDROID_KEYSTORE"
-            exit 1
-          fi
+          for name in ANDROID_KEYSTORE ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Нет секрета $name"
+              exit 1
+            fi
+          done
 
       - uses: actions/setup-java@v5
         with:
@@ -311,11 +331,23 @@ jobs:
           archive: false
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, launcher, android]
+    if: >-
+      ${{ !cancelled() &&
+          needs.prepare.result == 'success' &&
+          needs.desktop.result == 'success' &&
+          needs.launcher.result == 'success' &&
+          (needs.android.result == 'success' ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish && needs.android.result == 'skipped')) }}
+    needs: [prepare, desktop, launcher, android]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -328,11 +360,8 @@ jobs:
         run: |
           cp yamusic-rs-x86-64-no-cuda.exe yamusic-rs.exe
           cp yamusic-rs-x86-64-no-cuda.AppImage yamusic-rs-x86_64.AppImage
-          cp yamusic-rs-aarch64-no-cuda.AppImage yamusic-rs-aarch64.AppImage
-          for file in *-x86-64-no-cuda.{deb,rpm} *-aarch64-no-cuda.{deb,rpm}; do
-            base=${file%-no-cuda.*}
-            base=${base%-x86-64}
-            cp "$file" "${base%-aarch64}.${file##*.}"
+          for file in *-x86-64-no-cuda.{deb,rpm}; do
+            cp "$file" "${file%-x86-64-no-cuda.*}.${file##*.}"
           done
 
       # В «What's Changed» GitHub кладёт только PR: свои коммиты дописываем туда же.
@@ -343,12 +372,12 @@ jobs:
         run: |
           prev=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
           if [ -z "$prev" ]; then
-            gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body > notes.md
+            gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_COMMIT" --jq .body > notes.md
             exit 0
           fi
-          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" -f previous_tag_name="$prev" --jq .body > notes.md
+          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_COMMIT" -f previous_tag_name="$prev" --jq .body > notes.md
           # Свои коммиты, без PR: заголовок «… (#N)» ставит squash-слияние PR, «X.Y.Z» — коммит версии.
-          gh api "repos/$GH_REPO/compare/$prev...$GITHUB_REF_NAME" --paginate --jq '.commits[]
+          gh api "repos/$GH_REPO/compare/$prev...$RELEASE_COMMIT" --paginate --jq '.commits[]
             | (.commit.message | split("\n")[0]) as $t
             | select(($t | test("\\(#[0-9]+\\)")) or ($t | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | not)
             | "* \($t) by @\(.author.login // .commit.author.name) in \(.html_url)"' > own.md
@@ -371,4 +400,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Яндекс Музыка RS ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        run: gh release create "$RELEASE_TAG" dist/* --target "$RELEASE_COMMIT" --title "Яндекс Музыка RS ${RELEASE_TAG#v}" --notes-file notes.md

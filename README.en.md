@@ -142,7 +142,7 @@ the notification. New versions show up in the profile, the APK installs over the
 
 ## Desktop launcher
 
-Download the launcher for your system from [GitHub Releases](https://github.com/kotzillac/yamusic-rs-enchanced/releases) once a tagged release is available. Use `x86-64` for an Intel or AMD 64-bit PC and `aarch64` for ARM64.
+Download the launcher for your system from [GitHub Releases](https://github.com/kotzillac/yamusic-rs-enchanced/releases). Current launcher releases target Intel and AMD 64-bit PCs (`x86-64`).
 
 | System | Launcher filename |
 | :--- | :--- |
@@ -180,7 +180,15 @@ is on. No telemetry. Details and how to revoke the token are in [SECURITY.md](SE
 
 #### How do I check the exe was built from this source?
 
-Releases are built by GitHub Actions from the tag, nothing is uploaded by hand. File hashes are
+To publish a release, open **Actions → Сборка → Run workflow**, select a branch and leave
+`publish` enabled. After the app and launcher builds for Windows and Linux (x64) succeed, GitHub Actions
+publishes the release and creates the `v<version>` tag for the built commit if the tag does not
+exist. The version comes from `[package].version` in the root `Cargo.toml`. Bump it before the next
+release. Releases triggered by pushing a matching `v*` tag also include the APK.
+Signing it requires the `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEY_ALIAS`
+repository secrets.
+
+File hashes are
 printed in the build log ("SHA-256" step) and match the release. The build is reproducible: the exe,
 the Linux binary and the `.deb` come out byte-for-byte identical from the same code, so you can fork
 it as `yamusic-rs`, build the same tag and compare. Hash of a downloaded file:
