@@ -1,5 +1,5 @@
 # Каждый push и PR: clippy, тесты и сборки в артефактах: exe для Windows, .deb, .rpm и
-# AppImage для Linux (x86_64 и aarch64), APK для Android. Тег v* (например v1.0.1): то же
+# AppImage для Linux (x86_64 и aarch64), лаунчер и APK для Android. Тег v* (например v1.0.1): то же
 # и релиз со всеми файлами. Его создаёт отдельное задание после всех сборок. Встроенная
 # обновлялка на Windows ищет в релизе yamusic-rs.exe, на Android — APK.
 name: Сборка
@@ -21,6 +21,14 @@ jobs:
         cpu: [x86-64-v3, x86-64-v4, aarch64]
         backend: [no-cuda, cuda]
         include:
+          - os: windows
+            cpu: x86-64
+            backend: no-cuda
+            runner: windows-2022
+          - os: linux
+            cpu: x86-64
+            backend: no-cuda
+            runner: ubuntu-22.04
           - os: windows
             runner: windows-2022
           - os: windows
@@ -124,6 +132,15 @@ jobs:
             $env:RUSTFLAGS = "-C target-cpu=$env:CPU"
             if ($IsWindows) { $env:RUSTFLAGS += ' -C link-arg=/Brepro' }
             if ($env:CPU -eq 'x86-64-v4') { $env:GGML_AVX512 = 'ON' }
+            if ($env:CPU -eq 'x86-64') {
+              # GGML_NATIVE=OFF всё ещё оставляет SIMD-расширения включёнными по умолчанию.
+              $env:GGML_SSE42 = 'OFF'
+              $env:GGML_AVX = 'OFF'
+              $env:GGML_AVX2 = 'OFF'
+              $env:GGML_BMI2 = 'OFF'
+              $env:GGML_F16C = 'OFF'
+              $env:GGML_FMA = 'OFF'
+            }
           }
           # Явный --target оставляет build.rs и процедурные макросы совместимыми с CPU раннера.
           cargo build --locked --release --target $target @features
@@ -156,7 +173,9 @@ jobs:
           cargo generate-rpm
           package() {
             local ext=$1 file=$2
-            local out="${file%.*}-$VARIANT.$ext"
+            local base="${file%.*}"
+            if [[ "$ext" == AppImage ]]; then base=target/appimage/yamusic-rs; fi
+            local out="$base-$VARIANT.$ext"
             mv "$file" "$out"
             sha256sum "$out"
             echo "$ext=$out" >> "$GITHUB_OUTPUT"
@@ -182,6 +201,65 @@ jobs:
         with:
           name: rpm-${{ env.VARIANT }}
           path: ${{ steps.pkg.outputs.rpm }}
+          archive: false
+
+  launcher:
+    name: Launcher / ${{ matrix.os }} / ${{ matrix.cpu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows
+            cpu: x86-64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: windows
+            cpu: aarch64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - os: linux
+            cpu: x86-64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: linux
+            cpu: aarch64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    env:
+      LAUNCHER_ASSET: yamusic-rs-launcher-${{ matrix.os }}-${{ matrix.cpu }}${{ matrix.os == 'windows' && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.cpu == 'aarch64' && 'arm64' || 'x64' }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-${{ matrix.target }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: launcher-${{ matrix.target }}
+      - name: Зависимости сборки лаунчера на Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev
+      - run: cargo clippy --locked -p yamusic-rs-launcher --all-targets -- -D warnings
+      - run: cargo test --locked -p yamusic-rs-launcher
+      - name: Сборка лаунчера
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p yamusic-rs-launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = if ($IsWindows) { 'yamusic-rs-launcher.exe' } else { 'yamusic-rs-launcher' }
+          Copy-Item "target/release/$binary" $env:LAUNCHER_ASSET
+          (Get-FileHash $env:LAUNCHER_ASSET -Algorithm SHA256).Hash.ToLower()
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.LAUNCHER_ASSET }}
+          if-no-files-found: error
           archive: false
 
   # APK для телефонов (arm64-v8a, Android 8+). Ключ выпуска лежит в секретах репозитория,
@@ -234,7 +312,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, android]
+    needs: [desktop, launcher, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -248,10 +326,12 @@ jobs:
       - name: Совместимые имена для загрузки
         working-directory: dist
         run: |
-          cp yamusic-rs-x86-64-v3-no-cuda.exe yamusic-rs.exe
-          for file in *-x86-64-v3-no-cuda.{AppImage,deb,rpm} *-aarch64-no-cuda.{AppImage,deb,rpm}; do
+          cp yamusic-rs-x86-64-no-cuda.exe yamusic-rs.exe
+          cp yamusic-rs-x86-64-no-cuda.AppImage yamusic-rs-x86_64.AppImage
+          cp yamusic-rs-aarch64-no-cuda.AppImage yamusic-rs-aarch64.AppImage
+          for file in *-x86-64-no-cuda.{deb,rpm} *-aarch64-no-cuda.{deb,rpm}; do
             base=${file%-no-cuda.*}
-            base=${base%-x86-64-v3}
+            base=${base%-x86-64}
             cp "$file" "${base%-aarch64}.${file##*.}"
           done
 
@@ -261,7 +341,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          prev=$(gh release view --json tagName --jq .tagName)
+          prev=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [ -z "$prev" ]; then
+            gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body > notes.md
+            exit 0
+          fi
           gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" -f previous_tag_name="$prev" --jq .body > notes.md
           # Свои коммиты, без PR: заголовок «… (#N)» ставит squash-слияние PR, «X.Y.Z» — коммит версии.
           gh api "repos/$GH_REPO/compare/$prev...$GITHUB_REF_NAME" --paginate --jq '.commits[]

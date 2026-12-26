@@ -456,7 +456,13 @@ const RUN_NAME: &str = "yamusic-rs";
 
 /// Команда автозапуска: этот exe, сразу в трее.
 fn autostart_command() -> Option<String> {
-    Some(format!("\"{}\" --tray", std::env::current_exe().ok()?.display()))
+    let exe = std::env::current_exe().ok()?;
+    let mut command = format!("\"{}\" --tray", exe.display());
+    if crate::platform::update::launcher_managed() {
+        command.push(' ');
+        command.push_str(crate::platform::update::LAUNCHER_MANAGED);
+    }
+    Some(command)
 }
 
 /// Записан ли автозапуск вместе с Windows.

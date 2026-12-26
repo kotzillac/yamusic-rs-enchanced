@@ -259,7 +259,12 @@ pub fn set_autostart(on: bool) -> bool {
     // Из AppImage current_exe указывает внутрь временного монтирования, а сам файл
     // рантайм AppImage кладёт в $APPIMAGE.
     let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()) else { return false };
-    let entry = format!("[Desktop Entry]\nType=Application\nName={}\nExec=\"{}\"\nIcon={APP_ID}\n", env!("APP_NAME"), exe.display());
+    let mut command = format!("\"{}\"", exe.display());
+    if crate::platform::update::launcher_managed() {
+        command.push(' ');
+        command.push_str(crate::platform::update::LAUNCHER_MANAGED);
+    }
+    let entry = format!("[Desktop Entry]\nType=Application\nName={}\nExec={command}\nIcon={APP_ID}\n", env!("APP_NAME"));
     file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&file, entry).is_ok()
 }
 

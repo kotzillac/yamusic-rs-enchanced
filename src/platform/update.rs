@@ -8,6 +8,12 @@ use std::time::Duration;
 /// Аргумент, с которым обновлённый exe ждёт, пока закроется старый.
 pub const AFTER_UPDATE: &str = "--after-update";
 
+pub const LAUNCHER_MANAGED: &str = "--launcher-managed";
+
+pub fn launcher_managed() -> bool {
+    std::env::args_os().any(|arg| arg == LAUNCHER_MANAGED)
+}
+
 /// Сведения о десктопном пакете для проверки релизов и загрузки обновлений.
 pub const APP: AppInfo<'static> = AppInfo {
     name: env!("CARGO_PKG_NAME"),
