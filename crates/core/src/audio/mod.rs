@@ -7,3 +7,4 @@ pub mod fade;
 pub mod flac;
 pub mod output;
 pub mod stream;
+pub mod vibe;

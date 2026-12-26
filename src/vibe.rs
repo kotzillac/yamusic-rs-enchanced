@@ -1,17 +1,12 @@
-//! Живое пятно «Моей волны»: шейдер официального приложения на процессоре.
-//!
-//! У оригинала это web-worker с WebGL (`vibe-animation-worker`, строкой base64 в чанке
-//! `4683-….js` app.asar): три шумовых круга, искры по краю, цвета из обложки трека, отклик на
-//! звук и на лайк. Состояние воркера считается здесь в своём потоке 25 раз в секунду, как
-//! тикер оригинала; формулы, константы и порядок действий перенесены без изменений (тест
-//! `state_matches_original_worker` сверяет с записью настоящего воркера).
+//! «Моя волна» из vibeAnimation.js. Общий с Android воркер считает параметры,
+//! здесь программный рендерер Slint воспроизводит прозрачный вариант GLSL.
+//! Пока страница видна, тикер работает и на паузе с пониженной скоростью.
 //!
 //! Чем отличается счёт. Холст считается в половину стороны: пятно размытое, а браузер и так
 //! растягивает холст 650 px на 250% ширины блока. Шум плавный и берётся с сетки в 8 пикселей
 //! холста (оригинал в режиме ShaderV3 тоже считает его с половинной текстуры), искра, которая
 //! зависит лишь от угла, — из таблицы по углу. Тест `half_canvas_looks_like_full` сравнивает
-//! такой кадр с полным холстом, сверенным с GLSL оригинала (расхождение там до 4 из 255). На паузе пятно доходит до покоя по кривым воркера и замирает:
-//! кадры больше не считаются и окно не перерисовывается.
+//! такой кадр с полным холстом, сверенным с GLSL оригинала (расхождение там до 4 из 255).
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +14,9 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use yamusic_core::audio::output::{TAP, TAP_LEN};
+use yamusic_core::audio::output::TAP;
+pub use yamusic_core::audio::vibe::Palette;
+use yamusic_core::audio::vibe::{Listener, State, Uniforms};
 
 /// Сторона холста: `desktopSizePx` оригинала. Браузер растягивает его на 250% ширины блока.
 const SIZE: usize = 650;
@@ -55,371 +52,6 @@ const CIRCLE_OFFSET_STEP: f32 = 1.57;
 const PI_GL: f32 = 3.1415;
 /// `rotation` из состояния воркера: смещение шума каждого круга и скорость его вращения.
 const ROTATION: [[f32; 3]; 3] = [[-0.3, 0.3, 0.2], [-0.3, -0.3, -0.2], [-0.3, -0.3, 0.2]];
-
-// ---------- звук ----------
-
-/// Размер окна анализатора: `analyser.fftSize = 32`.
-const FFT: usize = TAP_LEN;
-
-/// Средние уровни трёх полос, как `getAverageFrequencies` оригинала: 0–250, 500–2000 и
-/// 2000–4000 Гц. Ширину полосы оригинал считает как `sampleRate / frequencyBinCount`,
-/// то есть вдвое шире настоящей, — так и оставлено, иначе отклик был бы другим.
-fn bands(x: &[f32; FFT], rate: u32) -> [f64; 3] {
-    let bytes = byte_frequency_data(x);
-    let width = rate.max(8000) as f64 / (FFT / 2) as f64;
-    let mut out = [0f64; 3];
-    for (o, (low, high)) in out.iter_mut().zip([(0.0, 250.0), (500.0, 2000.0), (2000.0, 4000.0)]) {
-        let (a, b) = ((low / width).floor() as usize, (high / width).floor() as usize);
-        let sum: f64 = (a..=b).map(|i| bytes.get(i).copied().unwrap_or(0) as f64 / 256.0).sum();
-        *o = sum / (b - a + 1) as f64;
-    }
-    out
-}
-
-/// `AnalyserNode.getByteFrequencyData` при `smoothingTimeConstant = 0`: окно Блэкмана, БПФ,
-/// модуль, делённый на размер окна, децибелы от −100 до −30 в байт.
-fn byte_frequency_data(x: &[f32; FFT]) -> [u8; FFT / 2] {
-    use std::f64::consts::PI;
-    let mut w = [0f64; FFT];
-    for (i, v) in w.iter_mut().enumerate() {
-        let p = i as f64 / FFT as f64;
-        let window = 0.42 - 0.5 * (2.0 * PI * p).cos() + 0.08 * (4.0 * PI * p).cos();
-        *v = x[i] as f64 * window;
-    }
-    let mut out = [0u8; FFT / 2];
-    for (k, o) in out.iter_mut().enumerate() {
-        let (mut re, mut im) = (0f64, 0f64);
-        for (n, v) in w.iter().enumerate() {
-            let a = 2.0 * PI * (k * n) as f64 / FFT as f64;
-            re += v * a.cos();
-            im -= v * a.sin();
-        }
-        let mag = (re * re + im * im).sqrt() / FFT as f64;
-        let db = if mag == 0.0 { -100.0 } else { 20.0 * mag.log10() };
-        *o = (255.0 * (db + 100.0) / 70.0).clamp(0.0, 255.0) as u8;
-    }
-    out
-}
-
-/// Чтение отвода звука ([`TAP`]): если звуковой поток не писал дольше 150 мс (выход закрыт
-/// или переоткрывается), в кольце старые сэмплы — для анализатора это тишина.
-struct Listener {
-    writes: u32,
-    changed: Instant,
-}
-
-impl Listener {
-    fn bands(&mut self, now: Instant) -> [f64; 3] {
-        let (writes, samples, rate) = TAP.snapshot();
-        if writes != self.writes {
-            self.writes = writes;
-            self.changed = now;
-        }
-        let fresh = now.duration_since(self.changed) < Duration::from_millis(150);
-        bands(if fresh { &samples } else { &[0.0; FFT] }, rate)
-    }
-}
-
-// ---------- состояние воркера ----------
-
-/// Случайные числа воркера: начало времени и разброс оттенков. Точность не важна.
-struct Rng {
-    state: u64,
-    /// Постоянное значение вместо случайного: так порт сверяется с воркером оригинала.
-    fixed: Option<f64>,
-}
-
-impl Rng {
-    fn new() -> Rng {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-        Rng { state: nanos | 1, fixed: None }
-    }
-
-    #[cfg(test)]
-    fn fixed(value: f64) -> Rng {
-        Rng { state: 1, fixed: Some(value) }
-    }
-
-    fn unit(&mut self) -> f64 {
-        if let Some(v) = self.fixed {
-            return v;
-        }
-        let s = &mut self.state;
-        *s ^= *s << 13;
-        *s ^= *s >> 7;
-        *s ^= *s << 17;
-        (*s >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// `Math.floor(Math.random() * (max - min + 1)) + min`.
-    fn range(&mut self, min: f64, max: f64) -> f64 {
-        (self.unit() * (max.floor() - min + 1.0)).floor() + min
-    }
-}
-
-/// Плавное значение воркера: каждый кадр подходит к цели на долю, растущую со временем.
-/// Когда время перехода вышло, значение встаёт точно на цель.
-#[derive(Clone, Copy)]
-struct Tween {
-    cur: f64,
-    target: f64,
-    elapsed: f64,
-    duration: f64,
-}
-
-impl Tween {
-    fn new(v: f64, duration: f64) -> Tween {
-        Tween { cur: v, target: v, elapsed: 0.0, duration }
-    }
-
-    fn update(&mut self, target: f64) {
-        self.target = target;
-        self.elapsed = 0.0;
-    }
-
-    fn next(&mut self, dt: f64) {
-        let k = (self.elapsed / self.duration).clamp(0.0, 1.0);
-        self.elapsed += dt;
-        self.cur += (self.target - self.cur) * k;
-    }
-
-    fn done(&self) -> bool {
-        self.cur == self.target
-    }
-}
-
-/// HSL в RGB, формула воркера. `h` в градусах, `s` и `l` от 0 до 1.
-fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [f64; 3] {
-    let f = |n: f64| {
-        let k = (n + h / 30.0) % 12.0;
-        let a = s * l.min(1.0 - l);
-        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
-    };
-    [f(0.0), f(8.0), f(4.0)]
-}
-
-/// Цвет, все три канала которого идут к цели за 3 секунды.
-#[derive(Clone, Copy)]
-struct Tint([Tween; 3]);
-
-impl Tint {
-    fn new(hue: f64) -> Tint {
-        Tint(hsl_to_rgb(hue, 1.0, 0.5).map(|c| Tween::new(c, 3000.0)))
-    }
-
-    fn update(&mut self, h: f64, s: f64, l: f64) {
-        for (t, c) in self.0.iter_mut().zip(hsl_to_rgb(h, s, l)) {
-            t.update(c);
-        }
-    }
-
-    fn value(&self) -> [f32; 3] {
-        self.0.map(|t| t.cur as f32)
-    }
-}
-
-/// Оттенок, насыщенность и светлота круга: `customColors` оригинала.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Hsl {
-    pub h: f64,
-    pub s: f64,
-    pub l: f64,
-}
-
-/// Цвета трёх кругов: верхнего (малого), среднего и нижнего (большого).
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Palette {
-    pub top: Hsl,
-    pub middle: Hsl,
-    pub bottom: Hsl,
-}
-
-impl Palette {
-    /// Цвета «Моей волны», пока трек не играет: жёлтый, розовый и пурпурный (`W` в чанке 2179).
-    pub const DEFAULT: Palette = Palette {
-        top: Hsl { h: 50.0, s: 1.0, l: 0.5 },
-        middle: Hsl { h: 330.0, s: 1.0, l: 0.5 },
-        bottom: Hsl { h: 300.0, s: 1.0, l: 0.5 },
-    };
-
-    /// Цвета по основному цвету трека: чем меньше круг, тем он ярче и насыщеннее.
-    pub fn from_rgb(c: [u8; 3]) -> Palette {
-        let (h, s, l) = rgb_to_hsl(c);
-        let hsl = |ds: f64, dl: f64| Hsl { h: h.clamp(0.0, 360.0), s: ((s + ds) / 100.0).clamp(0.0, 1.0), l: ((l + dl) / 100.0).clamp(0.0, 1.0) };
-        Palette { top: hsl(15.0, 10.0), middle: hsl(15.0, 5.0), bottom: hsl(0.0, 0.0) }
-    }
-}
-
-/// Оттенок целым числом градусов, насыщенность и светлота в процентах с одним знаком —
-/// так считает оригинал.
-fn rgb_to_hsl(c: [u8; 3]) -> (f64, f64, f64) {
-    let [r, g, b] = c.map(|v| v as f64 / 255.0);
-    let (min, max) = (r.min(g).min(b), r.max(g).max(b));
-    let d = max - min;
-    let l = (min + max) / 2.0;
-    let mut h = if d == 0.0 {
-        0.0
-    } else if max == r {
-        ((g - b) / d) % 6.0
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    h = (h * 60.0).round();
-    if h < 0.0 {
-        h += 360.0;
-    }
-    let s = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) };
-    let tenth = |v: f64| (v * 1000.0).round() / 10.0;
-    (h, tenth(s), tenth(l))
-}
-
-/// Шесть цветов шейдера: начало и конец градиента каждого круга.
-struct Colors {
-    top: [Tint; 2],
-    middle: [Tint; 2],
-    bottom: [Tint; 2],
-}
-
-impl Colors {
-    /// Начальные цвета воркера: `collectionHue` по умолчанию 10.
-    fn new(rng: &mut Rng) -> Colors {
-        let shifted = |hue: f64| (hue + 280.0) % 360.0;
-        let wrap = |t: f64, e: f64| if (280.0..360.0).contains(&e) { t % 360.0 } else { t };
-        let e = shifted(10.0);
-        let i = wrap(e + rng.range(30.0, 40.0), e);
-        Colors { top: [Tint::new(50.0), Tint::new(50.0)], middle: [Tint::new(300.0), Tint::new(320.0)], bottom: [Tint::new(e), Tint::new(i)] }
-    }
-
-    fn tints(&mut self) -> impl Iterator<Item = &mut Tween> {
-        [&mut self.top, &mut self.middle, &mut self.bottom].into_iter().flatten().flat_map(|t| t.0.iter_mut())
-    }
-
-    fn update(&mut self, p: Palette) {
-        for (pair, c) in [(&mut self.top, p.top), (&mut self.middle, p.middle), (&mut self.bottom, p.bottom)] {
-            pair.iter_mut().for_each(|t| t.update(c.h, c.s, c.l));
-        }
-    }
-
-    fn next(&mut self, dt: f64) {
-        self.tints().for_each(|t| t.next(dt));
-    }
-
-    fn done(&mut self) -> bool {
-        self.tints().all(|t| t.done())
-    }
-
-    /// Порядок `vColor`: начала нижнего, среднего и верхнего круга, затем их концы.
-    fn value(&self) -> [[f32; 3]; 6] {
-        [self.bottom[0].value(), self.middle[0].value(), self.top[0].value(), self.bottom[1].value(), self.middle[1].value(), self.top[1].value()]
-    }
-}
-
-/// Юниформы шейдера на один кадр.
-#[derive(Clone, Copy, Debug)]
-struct Uniforms {
-    time: f32,
-    colors: [[f32; 3]; 6],
-    audio: [f32; 3],
-    react: [f32; 3],
-}
-
-/// Состояние воркера между кадрами.
-struct State {
-    energy: Tween,
-    time: f64,
-    colors: Colors,
-    audio: [f64; 3],
-    audio_ratio: Tween,
-    freq: Option<[f64; 3]>,
-    react: [Tween; 3],
-    /// Отложенные шаги анимации лайка: (когда по часам воркера в мс, какой круг, к какому значению).
-    timers: Vec<(f64, usize, f64)>,
-}
-
-impl State {
-    fn new(rng: &mut Rng) -> State {
-        State {
-            energy: Tween::new(0.2, 1000.0),
-            time: (3600.0 * rng.unit()).floor(),
-            colors: Colors::new(rng),
-            audio: [0.0; 3],
-            audio_ratio: Tween::new(0.0, 1000.0),
-            freq: None,
-            react: [Tween::new(0.0, 600.0); 3],
-            timers: Vec::new(),
-        }
-    }
-
-    /// `playAnimation({})`: энергия по умолчанию 0,6, в шейдер идёт `0.4 * (energy + 1)`.
-    fn play(&mut self) {
-        self.audio_ratio.update(1.0);
-        self.energy.update(0.4 * (0.6 + 1.0));
-    }
-
-    fn idle(&mut self) {
-        self.energy.update(0.2);
-        self.audio_ratio.update(0.0);
-    }
-
-    /// Лайк: круги вспыхивают по очереди и гаснут через 0,85–1,05 секунды.
-    fn like(&mut self, now: f64) {
-        self.react[0].update(0.7);
-        for (ms, circle, value) in [(100.0, 1, 0.7), (150.0, 2, 0.7), (850.0, 0, 0.0), (950.0, 1, 0.0), (1050.0, 2, 0.0)] {
-            self.timers.push((now + ms, circle, value));
-        }
-    }
-
-    /// Сработать таймерам, чьё время пришло: у оригинала это `setTimeout` между кадрами.
-    fn fire_timers(&mut self, now: f64) {
-        let mut due = Vec::new();
-        self.timers.retain(|&(at, circle, value)| {
-            let fire = at <= now;
-            if fire {
-                due.push((circle, value));
-            }
-            !fire
-        });
-        for (circle, value) in due {
-            self.react[circle].update(value);
-        }
-    }
-
-    fn update(&mut self, dt: f64) {
-        self.energy.next(dt);
-        self.colors.next(dt);
-        self.react.iter_mut().for_each(|t| t.next(dt));
-        self.time = (self.time + self.energy.cur * dt / 1000.0) % 86400.0;
-        if let Some(freq) = self.freq {
-            self.audio_ratio.next(dt);
-            for (a, f) in self.audio.iter_mut().zip(freq) {
-                *a = audio_param(*a, f) * self.audio_ratio.cur;
-            }
-        }
-    }
-
-    /// Все переходы пришли к цели, звук и вспышки погасли: дальше меняется только время.
-    fn resting(&mut self) -> bool {
-        self.energy.done() && self.audio_ratio.done() && self.react.iter().all(Tween::done) && self.colors.done() && self.timers.is_empty() && self.audio == [0.0; 3]
-    }
-
-    fn uniforms(&self) -> Uniforms {
-        Uniforms { time: self.time as f32, colors: self.colors.value(), audio: self.audio.map(|v| v as f32), react: self.react.map(|t| t.cur as f32) }
-    }
-}
-
-/// Уровень полосы растёт сразу, а спадает не быстрее 0,02 за кадр.
-fn audio_param(prev: f64, new: f64) -> f64 {
-    let (s, n) = (prev.clamp(0.0, 1.0), new.clamp(0.0, 1.0));
-    if n > s {
-        n
-    } else if n < s {
-        s - (s - n).min(0.02)
-    } else {
-        s
-    }
-}
 
 // ---------- шейдер ----------
 
@@ -843,16 +475,13 @@ impl Vibe {
 }
 
 fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
-    let mut rng = Rng::new();
-    let mut state = State::new(&mut rng);
+    let mut state = State::default();
     let mut renderer: Option<Renderer> = None;
     let (mut mounted, mut visible, mut playing) = (false, true, false);
     let mut palette: Option<Palette> = None;
     let mut crop = [0, 0, RES, RES];
     let mut circles = 3;
     let mut fallback = false;
-    // Пятно на паузе пришло к покою и последний кадр уже отдан: новых не нужно.
-    let mut rested = false;
     let frame = Duration::from_millis(1000 / FPS);
     // Часы воркера в миллисекундах: по ним идут отложенные шаги лайка.
     let clock = Instant::now();
@@ -860,12 +489,12 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
     let mut last = clock;
     let mut next = clock;
     let mut shown_at = clock;
-    let mut listener = Listener { writes: 0, changed: clock };
+    let mut listener = Listener::new(clock);
     // Замер скорости, как у оригинала: среднее за 10 секунд, три плохих замера подряд.
     let (mut spent, mut frames, mut slow) = (Duration::ZERO, 0u32, 0u32);
 
     loop {
-        let active = mounted && visible && !fallback && !rested;
+        let active = mounted && visible && !fallback;
         // Звук нужен анализатору, только пока пятно играет на экране.
         TAP.listen(active && playing);
         let msg = if active {
@@ -887,15 +516,14 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
                 last = now;
                 next = now;
             }
-            rested = false;
             match msg {
                 Msg::Mount(on) => {
                     if on && !mounted {
                         // Оригинал при каждом показе страницы создаёт воркер заново: случайное
                         // начало времени и исходные цвета, из которых пятно переходит к нужным.
-                        state = State::new(&mut rng);
+                        state = State::default();
                         if let Some(p) = palette {
-                            state.colors.update(p);
+                            state.apply(p);
                         }
                         if playing {
                             state.play();
@@ -923,7 +551,7 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
                 Msg::Like => state.like(ms(now)),
                 Msg::Palette(p) => {
                     palette = Some(p);
-                    state.colors.update(p);
+                    state.apply(p);
                 }
                 Msg::Crop(c) => crop = c,
             }
@@ -950,10 +578,6 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
         let opacity = OPACITY * cubic_bezier(0.42, 0.0, 0.58, 1.0, fade);
         let frame = renderer.get_or_insert_with(|| Renderer::new(RES)).frame(&state.uniforms(), circles, opacity, crop);
         emit(Event::Frame(frame));
-        // На паузе пятно доходит до покоя и замирает: у оригинала оно и дальше медленно
-        // плывёт, но ради этого окно пришлось бы перерисовывать без конца.
-        rested = !playing && fade >= 1.0 && state.resting();
-
         spent += now.elapsed();
         frames += 1;
         if frames >= 250 {
@@ -984,15 +608,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_palette_matches_original() {
-        // Жёлтый hsl(50, 100%, 50%) — #ffd500.
-        let [r, g, b] = hsl_to_rgb(50.0, 1.0, 0.5);
-        assert!((r - 1.0).abs() < 1e-9 && (g - 0.8333).abs() < 1e-3 && b.abs() < 1e-9);
-        // #7C35C0 (plum) — hsl(271, 56.7%, 48%).
-        assert_eq!(rgb_to_hsl([0x7C, 0x35, 0xC0]), (271.0, 56.7, 48.0));
-    }
-
-    #[test]
     fn noise_stays_in_range() {
         let mut max = 0f32;
         for i in 0..4000 {
@@ -1005,121 +620,19 @@ mod tests {
     }
 
     #[test]
-    fn silence_and_full_scale() {
-        assert_eq!(byte_frequency_data(&[0.0; FFT]), [0; FFT / 2]);
-        // Постоянный уровень 1: нулевая полоса на пределе шкалы.
-        assert_eq!(byte_frequency_data(&[1.0; FFT])[0], 255);
-        assert_eq!(bands(&[0.0; FFT], 48_000), [0.0; 3]);
-    }
-
-    #[test]
     fn bezier_ends() {
         assert!(cubic_bezier(0.42, 0.0, 0.58, 1.0, 0.0).abs() < 1e-4);
         assert!((cubic_bezier(0.42, 0.0, 0.58, 1.0, 1.0) - 1.0).abs() < 1e-4);
         assert!((cubic_bezier(0.42, 0.0, 0.58, 1.0, 0.5) - 0.5).abs() < 1e-3);
     }
 
-    /// Тот же сценарий, что проигран настоящему воркеру оригинала (кадры монитора 60 Гц,
-    /// тикер 25 кадров/с, `Math.random() = 0.5`): покой, игра со звуком, лайк, снова покой.
-    /// Возвращает юниформы каждого кадра.
-    fn replay() -> Vec<Uniforms> {
-        const TRACK: [u8; 3] = [0x7C, 0x35, 0xC0];
-        let mut rng = Rng::fixed(0.5);
-        let mut state = State::new(&mut rng);
-        let mut out = Vec::new();
-        let (mut now, mut ticked) = (0f64, 0f64);
-        let mut run = |state: &mut State, ms: f64, now: &mut f64, out: &mut Vec<Uniforms>| {
-            let end = *now + ms;
-            while *now + 1000.0 / 60.0 <= end + 1e-9 {
-                *now += 1000.0 / 60.0;
-                state.fire_timers(*now);
-                let n = *now - ticked;
-                if n >= 40.0 - 0.1 {
-                    ticked = *now - n % 40.0;
-                    state.update(n);
-                    out.push(state.uniforms());
-                }
-            }
-        };
-        state.colors.update(Palette::DEFAULT);
-        state.idle();
-        run(&mut state, 2000.0, &mut now, &mut out);
-        state.colors.update(Palette::from_rgb(TRACK));
-        state.play();
-        for i in 0..100 {
-            let v = 0.5 + 0.5 * (i as f64 * 0.37).sin();
-            state.freq = Some([v, v * 0.8, v * 0.5]);
-            run(&mut state, 40.0, &mut now, &mut out);
-            if i == 40 {
-                state.like(now);
-            }
-        }
-        state.idle();
-        state.colors.update(Palette::DEFAULT);
-        run(&mut state, 3000.0, &mut now, &mut out);
-        out
-    }
-
-    /// Контрольные кадры из воркера оригинала 5.128.0: номер кадра, `vTime`, первый цвет
-    /// `vColor`, `vAudio[0]` и `vReact[0]`.
-    const ORIGINAL: &[(usize, f32, [f32; 3], f32, f32)] = &[
-        (10, 1800.1046, [0.93474954, 0.0, 1.0], 0.0, 0.0),
-        (30, 1800.2966, [0.99997926, 0.0, 1.0], 0.0, 0.0),
-        (70, 1800.9153, [0.5379114, 0.18797266, 0.77585095], 0.8395811, 0.0),
-        (90, 1801.5339, [0.48907268, 0.20783973, 0.7521603], 0.97871494, 0.0),
-        (110, 1802.1462, [0.489072, 0.20784, 0.75216], 0.91876316, 0.7),
-        (130, 1802.7712, [0.489072, 0.20784, 0.75216], 0.8589911, 3.0908723e-6),
-        (150, 1803.3721, [0.49701977, 0.20460694, 0.7560153], 0.76190007, 0.0),
-        (170, 1803.6339, [0.99111104, 0.0036159316, 0.99568814], 3.62753e-11, 0.0),
-        (210, 1804.0072, [1.0, 3.1552876e-24, 1.0], 0.0, 0.0),
-    ];
-
-    #[test]
-    fn state_matches_original_worker() {
-        let frames = replay();
-        for &(i, time, color, audio, react) in ORIGINAL {
-            let u = frames[i];
-            let close = |a: f32, b: f32| (a - b).abs() < 2e-5 * b.abs().max(1.0);
-            assert!(close(u.time, time), "кадр {i}: время {} вместо {time}", u.time);
-            for ch in 0..3 {
-                assert!(close(u.colors[0][ch], color[ch]), "кадр {i}: цвет {:?} вместо {color:?}", u.colors[0]);
-            }
-            assert!(close(u.audio[0], audio), "кадр {i}: звук {} вместо {audio}", u.audio[0]);
-            assert!(close(u.react[0], react), "кадр {i}: лайк {} вместо {react}", u.react[0]);
-        }
-    }
-
-    /// После паузы пятно приходит к покою за время переходов воркера (цвета — 3 с) и
-    /// дальше кадров не просит.
-    #[test]
-    fn pause_comes_to_rest() {
-        let mut rng = Rng::fixed(0.5);
-        let mut state = State::new(&mut rng);
-        state.colors.update(Palette::from_rgb([0x7C, 0x35, 0xC0]));
-        state.play();
-        state.freq = Some([0.9, 0.7, 0.5]);
-        for _ in 0..100 {
-            state.update(40.0);
-        }
-        state.like(0.0);
-        state.idle();
-        state.colors.update(Palette::DEFAULT);
-        let mut ms = 0.0;
-        while !state.resting() {
-            ms += 40.0;
-            state.fire_timers(ms);
-            state.update(40.0);
-            assert!(ms < 5000.0, "пятно не успокоилось за 5 с");
-        }
-        assert!(ms >= 3000.0, "успокоилось раньше переходов: {ms} мс");
-    }
-
-    /// Юниформы кадра сверки: цвета трека #7C35C0, как в tools/ref/ref.py форка.
+    /// Цвета кадра при hue=271 и Math.random() = 0.5.
     fn dump_uniforms(time: f32, audio: f32, react: f32) -> Uniforms {
-        let palette = Palette::from_rgb([0x7C, 0x35, 0xC0]);
-        let tint = |c: Hsl| hsl_to_rgb(c.h, c.s, c.l).map(|v| v as f32);
-        let (top, middle, bottom) = (tint(palette.top), tint(palette.middle), tint(palette.bottom));
-        Uniforms { time, colors: [bottom, middle, top, bottom, middle, top], audio: [audio; 3], react: [react; 3] }
+        let colors = [
+            [0.8333333, 0.0, 1.0], [0.1833333, 0.0, 1.0], [0.0, 0.8166667, 1.0],
+            [1.0, 0.0, 0.5833333], [0.7666667, 0.0, 1.0], [0.0, 0.2333333, 1.0],
+        ];
+        Uniforms { time, colors, audio: [audio; 3], react: [react; 3] }
     }
 
     /// Холст поверх фона страницы #121212 — как в браузере.

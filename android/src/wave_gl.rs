@@ -1,20 +1,16 @@
-//! Фон «Моей волны»: шейдер рисуется под интерфейсом Slint неподвижной картинкой.
-//! Картинка размытая, поэтому считается в текстуре втрое меньше экрана и растягивается:
-//! пикселей в 9 раз меньше, а на глаз разницы нет. Оригинал считает каждый пиксель экрана.
+//! Фон «Моей волны». Состояние воркера общее с десктопом, кадр рисует GLES перед Slint.
+//! Текстура втрое меньше экрана по обеим осям, на экран её растягивает билинейная фильтрация.
 
-use yamusic_core::api::Mood;
-use crate::mood::{self, Palette};
 use glow::HasContext;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use yamusic_core::api::Mood;
+use yamusic_core::audio::output::TAP;
+use yamusic_core::audio::vibe::{Listener, Palette, State, Uniforms};
+use yamusic_core::config::log;
 
-/// Во сколько раз текстура волны меньше экрана по каждой стороне.
 const DOWNSCALE: i32 = 3;
-/// Сдвиг центра сцены: у оригинала пятно стоит над заголовком, а не посреди экрана.
 const SCENE_OFFSET_Y: f32 = -0.225;
-/// Плавность смены цветов и скорости.
-const TRANSITION_MS: f32 = 1000.0;
-/// Секунд времени шейдера за секунду, когда пятно движется.
-const MOTION_SPEED: f32 = 0.5;
+pub const FRAME: Duration = Duration::from_millis(40);
 
 const VERTEX: &str = "attribute vec2 a_position;
 varying vec2 v_uv;
@@ -32,37 +28,6 @@ void main() {
 }
 ";
 
-/// Значение, плавно идущее к цели по AccelerateDecelerate, как анимации оригинала.
-struct Tween {
-    from: f32,
-    to: f32,
-    start: Instant,
-    ms: f32,
-}
-
-impl Tween {
-    fn new(v: f32) -> Tween {
-        Tween { from: v, to: v, start: Instant::now(), ms: 1.0 }
-    }
-
-    fn done(&self, now: Instant) -> bool {
-        now.duration_since(self.start).as_secs_f32() * 1000.0 >= self.ms
-    }
-
-    fn go(&mut self, to: f32, ms: f32, now: Instant) {
-        self.from = self.get(now);
-        self.to = to;
-        self.start = now;
-        self.ms = ms.max(1.0);
-    }
-
-    fn get(&self, now: Instant) -> f32 {
-        let t = (now.duration_since(self.start).as_secs_f32() * 1000.0 / self.ms).clamp(0.0, 1.0);
-        let eased = ((t + 1.0) * std::f32::consts::PI).cos() / 2.0 + 0.5;
-        self.from + (self.to - self.from) * eased
-    }
-}
-
 struct Target {
     fbo: glow::Framebuffer,
     tex: glow::Texture,
@@ -70,7 +35,7 @@ struct Target {
     height: i32,
 }
 
-struct Uniforms {
+struct Locations {
     time: Option<glow::UniformLocation>,
     alpha: Option<glow::UniformLocation>,
     blobs_alpha: Option<glow::UniformLocation>,
@@ -98,18 +63,16 @@ pub struct Wave {
     quad: glow::Buffer,
     vao: Option<glow::VertexArray>,
     target: Option<Target>,
-    u: Uniforms,
-    /// Без движения время шейдера стоит на месте: картинка неподвижна и не тратит CPU.
-    /// Случайная точка даёт каждому запуску свой рисунок.
-    time: f32,
-    /// Прошлый кадр с движением: от него отсчитывается ход времени.
+    u: Locations,
+    state: State,
+    listener: Listener,
+    start: Instant,
     last_tick: Option<Instant>,
-    alpha: Tween,
-    blobs: Tween,
-    from: Palette,
-    to: Palette,
-    mix: Tween,
-    mood: Option<Mood>,
+    frame: Uniforms,
+    playing: bool,
+    palette: Palette,
+    dirty: bool,
+    mobile: bool,
 }
 
 /// Движется ли пятно волны.
@@ -139,8 +102,18 @@ struct Saved {
 impl Wave {
     /// # Safety
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
-    pub unsafe fn new(gl: glow::Context, fragment: &str) -> Result<Wave, String> {
-        let wave = program(&gl, VERTEX, fragment)?;
+    pub unsafe fn new(gl: glow::Context) -> Result<Wave, String> {
+        let (wave, mobile) = match program(&gl, VERTEX, include_str!("wave.frag")) {
+            Ok(program) => (program, true),
+            Err(error) => {
+                // Запасной вариант для устройств, на которых драйвер не принял шейдер воркера.
+                log(format!("волна: {error}"));
+                let source = crate::original::Apk::open_installed()
+                    .and_then(|mut apk| crate::original::wave_shader(&mut apk))
+                    .ok_or(error)?;
+                (program(&gl, VERTEX, &source)?, false)
+            }
+        };
         let blit = program(&gl, VERTEX, BLIT)?;
         let quad = gl.create_buffer()?;
         let saved_buffer = gl.get_parameter_i32(glow::ARRAY_BUFFER_BINDING);
@@ -151,14 +124,14 @@ impl Wave {
         gl.bind_buffer(glow::ARRAY_BUFFER, native(saved_buffer).map(glow::NativeBuffer));
         let vao = if gl.version().major >= 3 { Some(gl.create_vertex_array()?) } else { None };
         let loc = |name: &str| gl.get_uniform_location(wave, name);
-        let u = Uniforms {
+        let u = Locations {
             time: loc("vTime"),
             alpha: loc("vAlpha"),
             blobs_alpha: loc("vBlobsAlpha"),
             size: loc("vScreenSize"),
             offset_x: loc("vSceneOffsetX"),
             offset_y: loc("vSceneOffsetY"),
-            scale: loc("vSceneScale"),
+            scale: loc(if mobile { "vScale" } else { "vSceneScale" }),
             audio: loc("vAudio"),
             background: loc("vColorBackground"),
             gradient: loc("vColorBackgroundGradient"),
@@ -172,11 +145,7 @@ impl Wave {
         };
         let blit_tex = gl.get_uniform_location(blit, "u_tex");
         let now = Instant::now();
-        let palette = mood::palette(None);
-        let mut alpha = Tween::new(0.01);
-        alpha.go(1.0, 500.0, now);
-        let mut blobs = Tween::new(0.01);
-        blobs.go(0.8, 600.0, now);
+        let state = State::default();
         Ok(Wave {
             gl,
             wave,
@@ -186,46 +155,64 @@ impl Wave {
             vao,
             target: None,
             u,
-            time: random_start(),
+            frame: state.uniforms(),
+            state,
+            listener: Listener::new(now),
+            start: now,
             last_tick: None,
-            alpha,
-            blobs,
-            from: palette,
-            to: palette,
-            mix: Tween::new(1.0),
-            mood: None,
+            playing: false,
+            palette: Palette::DEFAULT,
+            dirty: true,
+            mobile,
         })
     }
 
-    /// Сменился трек: цвета плавно переходят к новым. Вернёт true, если надо перерисовать.
-    pub fn set_mood(&mut self, mood: Option<Mood>) -> bool {
-        if mood == self.mood {
+    /// События плеера приходят чаще, чем меняется трек. Повторные настройки сбросили бы переходы.
+    pub fn sync(&mut self, mood: Option<Mood>, playing: bool, like: bool) -> bool {
+        let palette = mood.map_or(Palette::DEFAULT, |m| Palette::from_hue(m.hue.into()).with_energy(m.energy.into()));
+        if !like && self.playing == playing && self.palette == palette {
             return false;
         }
-        let now = Instant::now();
-        self.from = self.palette(now);
-        self.to = mood::palette(mood);
-        self.mix = Tween::new(0.0);
-        self.mix.go(1.0, TRANSITION_MS, now);
-        self.mood = mood;
+        if self.palette != palette {
+            self.state.apply(palette);
+            self.palette = palette;
+        }
+        if playing != self.playing {
+            self.playing = playing;
+            if playing {
+                self.state.play();
+            } else {
+                self.state.idle();
+            }
+        }
+        if like {
+            self.state.like(self.start.elapsed().as_secs_f64() * 1000.0);
+        }
+        self.dirty = true;
         true
     }
 
-    /// Идёт ли переход: только тогда нужны новые кадры.
-    pub fn animating(&self) -> bool {
-        let now = Instant::now();
-        ![&self.mix, &self.alpha, &self.blobs].iter().all(|t| t.done(now))
-    }
-
-    fn palette(&self, now: Instant) -> Palette {
-        let k = self.mix.get(now);
-        let mut out = self.to;
-        for (o, (a, b)) in out.iter_mut().zip(self.from.iter().zip(self.to.iter())) {
-            for i in 0..3 {
-                o[i] = a[i] + (b[i] - a[i]) * k;
+    fn tick(&mut self, now: Instant, motion: Motion) -> bool {
+        TAP.listen(motion == Motion::Moving && self.playing);
+        let elapsed = self.last_tick.map_or(FRAME, |t| now.duration_since(t));
+        if motion == Motion::Still {
+            if self.last_tick.take().is_none() && !self.dirty {
+                return false;
             }
+            self.frame = self.state.still();
+        } else if elapsed >= FRAME / 2 || self.dirty {
+            if self.playing {
+                self.state.freq = Some(self.listener.bands(now));
+            }
+            self.state.fire_timers(now.duration_since(self.start).as_secs_f64() * 1000.0);
+            self.state.update(elapsed.min(Duration::from_millis(100)).as_secs_f64() * 1000.0);
+            self.frame = self.state.uniforms();
+            self.last_tick = Some(now);
+        } else {
+            return false;
         }
-        out
+        self.dirty = false;
+        true
     }
 
     /// Нарисовать кадр волны во весь экран `width`×`height` (в пикселях).
@@ -237,17 +224,7 @@ impl Wave {
         if width == 0 || height == 0 {
             return;
         }
-        let now = Instant::now();
-        match motion {
-            Motion::Moving => {
-                if let Some(last) = self.last_tick {
-                    // После паузы в отрисовке пятно не прыгает вперёд.
-                    self.time += now.duration_since(last).as_secs_f32().min(0.1) * MOTION_SPEED;
-                }
-                self.last_tick = Some(now);
-            }
-            Motion::Still => self.last_tick = None,
-        }
+        let mut changed = self.tick(Instant::now(), motion);
 
         let saved = self.save();
         let gl = &self.gl;
@@ -261,6 +238,7 @@ impl Wave {
                 gl.delete_texture(old.tex);
             }
             self.target = make_target(gl, tw, th).ok();
+            changed = true;
         }
         let Some(target) = &self.target else {
             self.restore(&saved);
@@ -279,30 +257,36 @@ impl Wave {
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
 
-        // Волна в маленькую текстуру.
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
-        gl.viewport(0, 0, tw, th);
-        gl.use_program(Some(self.wave));
-        let u = &self.u;
-        gl.uniform_1_f32(u.time.as_ref(), self.time);
-        gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
-        gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
-        gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
-        gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
-        gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
-        gl.uniform_1_f32(u.scale.as_ref(), 1.0);
-        gl.uniform_1_f32_slice(u.audio.as_ref(), &[0.0; 3]);
-        gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
-        gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
-        let colors: Vec<f32> = self.palette(now).iter().flatten().copied().collect();
-        gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
-        gl.uniform_1_f32_slice(u.react.as_ref(), &[0.0; 3]);
-        gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
-        gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
-        gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
-        gl.uniform_1_f32(u.horizontal.as_ref(), 0.0);
-        gl.uniform_1_i32(u.volume.as_ref(), 0);
-        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        // Slint перерисовывается и между тиками воркера. Тогда текстура уже готова.
+        if changed {
+            // Волна в маленькую текстуру.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            gl.viewport(0, 0, tw, th);
+            gl.use_program(Some(self.wave));
+            let u = &self.u;
+            gl.uniform_1_f32(u.time.as_ref(), self.frame.time);
+            gl.uniform_1_f32(u.alpha.as_ref(), 1.0);
+            gl.uniform_1_f32(u.blobs_alpha.as_ref(), 0.8);
+            gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
+            gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
+            gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
+            // Воркер использует квадратную сцену mobileScale=0.4. В альбомной ориентации
+            // квадрат вписан в левую колонку, по центру которой Slint ставит заголовок.
+            let column = (width as i32 - 2 * shift.abs()).clamp(1, h);
+            let scale = if self.mobile { 0.4 * column as f32 / w as f32 } else { 1.0 };
+            gl.uniform_1_f32(u.scale.as_ref(), scale);
+            gl.uniform_1_f32_slice(u.audio.as_ref(), &self.frame.audio);
+            gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
+            gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
+            gl.uniform_3_f32_slice(u.color.as_ref(), self.frame.colors.as_flattened());
+            gl.uniform_1_f32_slice(u.react.as_ref(), &self.frame.react);
+            gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
+            gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
+            gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
+            gl.uniform_1_f32(u.horizontal.as_ref(), 0.0);
+            gl.uniform_1_i32(u.volume.as_ref(), 0);
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
 
         // Растянуть на экран с билинейной фильтрацией.
         gl.bind_framebuffer(glow::FRAMEBUFFER, native(saved.framebuffer as i32).map(glow::NativeFramebuffer));
@@ -373,6 +357,7 @@ impl Wave {
 
 impl Drop for Wave {
     fn drop(&mut self) {
+        TAP.listen(false);
         // SAFETY: Slint зовёт RenderingTeardown, пока контекст ещё текущий.
         unsafe {
             if let Some(t) = self.target.take() {
@@ -393,12 +378,6 @@ fn native(id: i32) -> Option<std::num::NonZeroU32> {
     std::num::NonZeroU32::new(id as u32)
 }
 
-/// Оригинал берёт случайное начало от 0 до 600, иначе после каждого запуска волна одна и та же.
-fn random_start() -> f32 {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    (nanos % 600) as f32
-}
-
 unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
     let p = gl.create_program()?;
     let mut shaders = Vec::new();
@@ -409,6 +388,9 @@ unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<gl
         if !gl.get_shader_compile_status(s) {
             let log = gl.get_shader_info_log(s);
             gl.delete_shader(s);
+            for shader in shaders {
+                gl.delete_shader(shader);
+            }
             gl.delete_program(p);
             return Err(format!("шейдер не собрался: {log}"));
         }

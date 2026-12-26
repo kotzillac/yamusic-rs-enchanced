@@ -154,7 +154,7 @@ impl Ctx {
         app.set_can_prev(s.track.is_some());
         let playing_now = started && s.playing;
         self.sync_vibe(playing_now, s.track.as_ref().and_then(|t| t.color));
-        self.sync_vibe_anim(playing_now, s.track.as_ref().and_then(|t| t.color));
+        self.sync_vibe_anim(playing_now, s.track.as_ref());
 
         self.sync_trailer(&s);
         self.sync_queue(&s);

@@ -94,8 +94,7 @@ pub struct Track {
     pub position: Option<u32>,
     /// Пакет волны, из которого пришёл трек: с ним уходит фидбек по этому треку.
     pub batch_id: String,
-    /// Оттенок и энергия трека: по ним «Моя волна» на телефоне красит фон.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    /// Оттенок и энергия трека задают палитру и скорость «Моей волны».
     pub mood: Option<Mood>,
     /// `type` трека: music, podcast-episode, audiobook, fairy-tale… Пусто — music.
     pub kind: String,
@@ -112,7 +111,6 @@ pub struct Track {
 
 /// `trackParameters` из ответа API.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct Mood {
     pub hue: f32,
     pub energy: f32,
