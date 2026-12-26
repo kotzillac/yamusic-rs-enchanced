@@ -8,13 +8,13 @@
 
 **Русский** · [English](README.en.md)
 
-[![Релиз](https://img.shields.io/github/v/release/SpolzerMod/yamusic-rs?label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&color=ffd60a&labelColor=1c1c1f)](https://github.com/SpolzerMod/yamusic-rs/releases/latest)
-[![Скачиваний](https://img.shields.io/github/downloads/SpolzerMod/yamusic-rs/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=2b2b30&labelColor=1c1c1f)](https://github.com/SpolzerMod/yamusic-rs/releases)
-[![Звёзды](https://img.shields.io/github/stars/SpolzerMod/yamusic-rs?label=%D0%B7%D0%B2%D1%91%D0%B7%D0%B4&color=2b2b30&labelColor=1c1c1f)](https://github.com/SpolzerMod/yamusic-rs/stargazers)
+[![Релиз](https://img.shields.io/github/v/release/kotzillac/yamusic-rs-enchanced?label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&color=ffd60a&labelColor=1c1c1f)](https://github.com/kotzillac/yamusic-rs-enchanced/releases/latest)
+[![Скачиваний](https://img.shields.io/github/downloads/kotzillac/yamusic-rs-enchanced/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=2b2b30&labelColor=1c1c1f)](https://github.com/kotzillac/yamusic-rs-enchanced/releases)
+[![Звёзды](https://img.shields.io/github/stars/kotzillac/yamusic-rs-enchanced?label=%D0%B7%D0%B2%D1%91%D0%B7%D0%B4&color=2b2b30&labelColor=1c1c1f)](https://github.com/kotzillac/yamusic-rs-enchanced/stargazers)
 
-<a href="https://github.com/SpolzerMod/yamusic-rs/releases/latest/download/yamusic-rs.exe"><img height="40" alt="Скачать для Windows" src="https://img.shields.io/badge/Windows-%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20.exe-ffd60a?style=for-the-badge&logo=windows&logoColor=white&labelColor=1c1c1f"></a>&nbsp;
+<a href="https://github.com/kotzillac/yamusic-rs-enchanced/releases/latest/download/yamusic-rs.exe"><img height="40" alt="Скачать для Windows" src="https://img.shields.io/badge/Windows-%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20.exe-ffd60a?style=for-the-badge&logo=windows&logoColor=white&labelColor=1c1c1f"></a>&nbsp;
 <a href="#linux"><img height="40" alt="Linux: deb, rpm, AppImage" src="https://img.shields.io/badge/Linux-deb%20%C2%B7%20rpm%20%C2%B7%20AppImage-ffd60a?style=for-the-badge&logo=linux&logoColor=white&labelColor=1c1c1f"></a>&nbsp;
-<a href="https://github.com/SpolzerMod/yamusic-rs/releases/latest/download/yamusic-rs-arm64-v8a.apk"><img height="40" alt="Скачать для Android" src="https://img.shields.io/badge/Android-%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20.apk-ffd60a?style=for-the-badge&logo=android&logoColor=white&labelColor=1c1c1f"></a>
+<a href="https://github.com/kotzillac/yamusic-rs-enchanced/releases/latest/download/yamusic-rs-arm64-v8a.apk"><img height="40" alt="Скачать для Android" src="https://img.shields.io/badge/Android-%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20.apk-ffd60a?style=for-the-badge&logo=android&logoColor=white&labelColor=1c1c1f"></a>
 
 <br><br>
 
