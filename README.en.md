@@ -140,6 +140,19 @@ on your phone, allow installs from your browser or file manager and sign in with
 [ya.ru/device](https://ya.ru/device). Music keeps playing in the background and is controlled from
 the notification. New versions show up in the profile, the APK installs over the old one.
 
+## Desktop launcher
+
+Download the launcher for your system from [GitHub Releases](https://github.com/kotzillac/yamusic-rs-enchanced/releases) once a tagged release is available. Use `x86-64` for an Intel or AMD 64-bit PC and `aarch64` for ARM64.
+
+| System | Launcher filename |
+| :--- | :--- |
+| Windows | `yamusic-rs-launcher-windows-<cpu>.exe` |
+| Linux (glibc 2.35+) | `yamusic-rs-launcher-linux-<cpu>` |
+
+On Linux, give the downloaded launcher execute permission with `chmod +x yamusic-rs-launcher-linux-<cpu>` (replace `<cpu>` with the filename suffix), then run it. The launcher detects the native architecture and supported x86-64 instruction sets and selects a build from the latest release. Click **Download**, then **Launch YaMusic RS**. To update a copy installed through the launcher, open the launcher again.
+
+Desktop app assets follow `yamusic-rs-<cpu>-<backend>.exe` on Windows and `yamusic-rs-<cpu>-<backend>.AppImage` on Linux. The launcher matches names case-insensitively. The CPU tiers are `x86-64`, `x86-64-v3`, `x86-64-v4`, and `aarch64`. The baseline `x86-64` tier is available with `no-cuda`. The launcher prefers a compatible `cuda` asset when the NVIDIA driver and CUDA runtime libraries pass its probe. Windows CUDA builds use CUDA 13.5 libraries and Linux builds use CUDA 12.8 libraries. If CUDA is unavailable, the launcher selects a compatible `no-cuda` asset. Windows on ARM can also use an x86-64 CPU build when the OS supports x64 emulation. Separate 32-bit x86 and macOS app builds are unavailable.
+
 ## Platforms
 
 | System | |

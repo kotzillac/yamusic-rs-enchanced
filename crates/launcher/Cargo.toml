@@ -1,0 +1,23 @@
+[package]
+name = "yamusic-rs-launcher"
+version = "1.2.2"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+directories = "6"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+libloading = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = ["Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

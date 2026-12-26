@@ -8,7 +8,7 @@ description = "Яндекс Музыка RS — неофициальный кл�
 repository = "https://github.com/SpolzerMod/yamusic-rs"
 
 [workspace]
-members = [".", "crates/core", "crates/yamusic-ui"]
+members = [".", "crates/core", "crates/yamusic-ui", "crates/launcher"]
 default-members = [".", "crates/core", "crates/yamusic-ui"]
 exclude = ["android"]
 

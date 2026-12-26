@@ -378,6 +378,10 @@ fn check_updates(weak: &slint::Weak<AppWindow>) {
 /// «Проверить обновления» в настройках и в трее: спросить сейчас, даже если фоновая проверка
 /// выключена. У оригинала пункт трея (`desktop.check-for-updates`) так же зовёт `updater.check()`.
 pub(super) fn check_updates_now(ui: &AppWindow) {
+    if crate::platform::update::launcher_managed() {
+        ui.global::<App>().set_update_status("Обновления устанавливаются через лаунчер.".into());
+        return;
+    }
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::Relaxed) {
         return;
@@ -392,6 +396,10 @@ pub(super) fn check_updates_now(ui: &AppWindow) {
 
 /// Проверка обновлений в фоне (первая — через 10 с после запуска) и кнопка «Обновить» в тосте.
 pub(super) fn start_updates(ui: &AppWindow) {
+    if crate::platform::update::launcher_managed() {
+        ui.global::<App>().set_update_status("Обновления устанавливаются через лаунчер.".into());
+        return;
+    }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
