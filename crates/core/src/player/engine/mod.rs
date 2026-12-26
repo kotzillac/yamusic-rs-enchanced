@@ -74,6 +74,7 @@ pub(super) struct Engine {
     q: QueueState,
     wave: WaveTracker,
     current_buf: Option<Arc<Buf>>,
+    clips: Arc<[crate::audio::inserts::Clip]>,
     resume_at: Option<(String, f32)>,
     /// Места в выпусках, записанные за этот запуск: свежее, чем `streamProgress` в треках.
     progress: HashMap<String, f32>,
@@ -128,6 +129,7 @@ impl Engine {
             q: QueueState::default(),
             wave: WaveTracker::default(),
             current_buf: None,
+            clips: Default::default(),
             resume_at: None,
             progress: HashMap::new(),
             progress_at: Instant::now(),
@@ -226,6 +228,7 @@ impl Engine {
         self.prefetch = None;
         self.prefetching = None;
         self.current_buf = None;
+        self.clips = Default::default();
         let mut s = self.sh();
         s.track = None;
         s.source = Source::Wave;

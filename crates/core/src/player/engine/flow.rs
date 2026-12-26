@@ -198,6 +198,7 @@ impl Engine {
             None => {
                 self.q.current = None;
                 self.current_buf = None;
+                self.clips = Default::default();
                 if self.q.list.is_some() {
                     self.paused = true;
                 }

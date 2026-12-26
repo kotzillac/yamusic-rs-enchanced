@@ -86,7 +86,7 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
             }
         });
         let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
-        let (_, mut decoder, label) = load_track(&api, &track, 0).unwrap();
+        let (_, mut decoder, label, _) = load_track(&api, &track, 0).unwrap();
         assert_eq!(label, expected);
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();
@@ -139,7 +139,7 @@ fn changing_quality_discards_ready_and_inflight_prefetch() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
-    let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
+    let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into(), Default::default());
     let mut key = PrefetchKey::current(&track.id);
     key.quality = key.quality.wrapping_add(1);
     engine.q.queue.push_back(track.clone());
@@ -386,4 +386,50 @@ fn stream_and_decode() {
     let dec = Decoded::open(Cursor::new(bytes)).expect("decode");
     let samples = dec.take(44100).count();
     assert!(samples > 1000);
+}
+
+#[test]
+#[ignore = "requires python and ffmpeg with libopus"]
+fn fckrkn_playback_and_seek() {
+    check_insert("mp3", &[]);
+    check_insert("mp4", &["-c:a", "flac", "-movflags", "+faststart", "-strict", "-2"]);
+}
+
+fn check_insert(extension: &str, options: &[&str]) {
+    use rodio::Source;
+    use std::{fs, process::Command};
+
+    let id = format!("9999999999{}", std::process::id());
+    let dir = crate::config::dir().join("fckrkn");
+    fs::create_dir_all(&dir).unwrap();
+    let container = dir.join(format!("{id}.fckrkn"));
+    let tone = dir.join(format!("{id}.wav"));
+    let silence = dir.join(format!("{id}.{extension}"));
+    assert!(!container.exists());
+    for (spec, path) in [("anullsrc=r=44100:cl=stereo", &silence), ("sine=frequency=880", &tone)] {
+        assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-n", "-f", "lavfi", "-i", spec, "-t", "1"])
+            .args(if path == &silence { options } else { &[] }).arg(path).status().unwrap().success());
+    }
+    let original = fs::read(&silence).unwrap();
+    let decode = || Decoded::open_stream(Cursor::new(original.clone()), extension == "mp4").unwrap();
+    let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    engine.q.current = crate::api::parse_track(&serde_json::json!({"id": id, "title": "Test"}));
+    let clean: Vec<_> = engine.source(decode(), Duration::ZERO).collect();
+    assert!(Command::new("python").arg("../../tools/fckrkn.py").arg(&container)
+        .args(["100", "300"]).arg(&tone).status().unwrap().success());
+    let decoded = decode();
+    engine.clips = crate::audio::fckrkn::load(&id, decoded.sample_rate(), decoded.channels()).into();
+    let mut src = engine.source(decoded, Duration::ZERO);
+    let patched: Vec<_> = src.by_ref().collect();
+    for file in [container, tone, silence] {
+        fs::remove_file(file).unwrap();
+    }
+    assert!(clean.len() >= 88200);
+    assert_eq!(patched.len(), clean.len());
+    assert_eq!(patched[..8820], clean[..8820]);
+    assert_eq!(patched[26460..], clean[26460..]);
+    assert!(patched[8820..26460].iter().any(|x| x.abs() > 0.03));
+    src.try_seek(Duration::from_millis(200)).unwrap();
+    let after: Vec<_> = src.take(10000).collect();
+    assert!(after == patched[17640..27640]);
 }

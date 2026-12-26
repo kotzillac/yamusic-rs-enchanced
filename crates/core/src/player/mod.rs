@@ -165,7 +165,7 @@ impl PrefetchKey {
     }
 }
 
-type Audio = (Arc<Buf>, Decoded, String);
+type Audio = (Arc<Buf>, Decoded, String, Arc<[crate::audio::inserts::Clip]>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reaction {

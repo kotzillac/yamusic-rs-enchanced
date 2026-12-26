@@ -9,6 +9,7 @@ use crate::audio::ahead::Ahead;
 use crate::audio::decode::Decoded;
 use crate::audio::eq::Eq;
 use crate::audio::fade::Fade;
+use crate::audio::inserts::Inserts;
 use crate::audio::output::Output;
 use crate::config::log;
 use crate::player::{Loudness, Repeat};
@@ -133,6 +134,7 @@ impl Engine {
         self.fade_out = Arc::default();
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
         let gain = self.q.current.as_ref().map_or(1.0, |t| t.normalization_gain);
+        let src = Inserts::new(src, self.clips.clone());
         let eq = Eq::new(src.amplify(gain), self.eq.clone());
         Fade::new(Ahead::new(eq, rate), fade_in, self.fade_out.clone())
     }

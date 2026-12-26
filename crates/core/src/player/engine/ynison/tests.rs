@@ -96,7 +96,7 @@ fn transition_publishes_one_consistent_snapshot_before_the_mixer_reads() {
         e.paused = false;
         assert!(e.pos() > 108.0);
         let buf = Buf::from_bytes(include_bytes!("../../../../tests/fixtures/silence.mp3"));
-        let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
+        let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into(), Default::default());
         e.current_buf = Some(buf.clone());
         if mode != Mode::Auto {
             e.prefetch = Some((PrefetchKey::current("2"), audio()));
@@ -160,7 +160,7 @@ fn restored_position_survives_starting_the_next_source() {
                 samples.next();
             }
         });
-        e.play_loaded((buf, src, "MP3".into()));
+        e.play_loaded((buf, src, "MP3".into(), Default::default()));
         done.store(true, Ordering::Relaxed);
     });
     let (_, Update::Queue(now)) = updates.try_recv().unwrap() else { panic!() };

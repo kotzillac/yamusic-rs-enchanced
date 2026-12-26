@@ -1,5 +1,6 @@
 //! Загрузка треков: скачивание, префетч следующего и запуск загруженного.
 
+use rodio::Source as _;
 use std::thread;
 use std::time::Instant;
 
@@ -28,7 +29,10 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
     let (again, id) = (api.clone(), t.id.clone());
     let buf = Buf::download(first, move |from| again.open_from(&again.stream_again(&id, &link)?, from))?;
     let dec = Decoded::open_stream(buf.reader(), expect_flac).map_err(|e| format!("не удалось декодировать: {e}"))?;
-    Ok((buf, dec, format))
+    // Здесь работаем в потоке загрузки, включая префетч. Повтор и восстановление
+    // аудиовыхода используют уже декодированные вставки без нового запроса.
+    let clips = crate::audio::fckrkn::load(&t.id, dec.sample_rate(), dec.channels());
+    Ok((buf, dec, format, clips.into()))
 }
 
 impl Engine {
@@ -38,6 +42,7 @@ impl Engine {
         self.ynison.seek_due = None;
         self.wave.listen = None;
         self.current_buf = None;
+        self.clips = Default::default();
         let Some(t) = self.q.current.clone() else { return };
         self.wave.begin_listen(&self.q.source, &self.uid, &t, false, false);
         self.feedback("trackStarted", Some(&t), None);
@@ -99,8 +104,9 @@ impl Engine {
         });
     }
 
-    pub(super) fn play_loaded(&mut self, (buf, src, format): Audio) {
+    pub(super) fn play_loaded(&mut self, (buf, src, format, clips): Audio) {
         let Some(t) = self.q.current.clone() else { return };
+        self.clips = clips;
         let paused = self.paused;
         if !paused || self.audio.is_some() {
             if !self.ensure_audio() {
